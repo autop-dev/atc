@@ -1,0 +1,298 @@
+{
+  "agents": {
+    "profiles": {
+      "claude-fable-high": {
+        "runtime": "claude",
+        "model": "fable",
+        "thinking": "think-hard",
+        "extra_args": [
+          "--effort",
+          "high"
+        ]
+      },
+      "claude-opus-high": {
+        "runtime": "claude",
+        "model": "opus",
+        "thinking": "think-hard",
+        "extra_args": [
+          "--effort",
+          "high"
+        ]
+      },
+      "claude-sonnet-medium": {
+        "runtime": "claude",
+        "model": "sonnet",
+        "extra_args": [
+          "--effort",
+          "medium"
+        ]
+      },
+      "claude-haiku-none": {
+        "runtime": "claude",
+        "model": "haiku",
+        "thinking": "none"
+      },
+      "codex-sol-high": {
+        "runtime": "codex",
+        "model": "gpt-6.1-sol",
+        "effort": "high"
+      },
+      "codex-luna-medium": {
+        "runtime": "codex",
+        "model": "gpt-6-luna",
+        "effort": "medium"
+      },
+      "codex-astra-high": {
+        "runtime": "codex",
+        "model": "gpt-6-astra",
+        "effort": "high"
+      }
+    },
+    "defaults": {
+      "profile": "claude-sonnet-medium",
+      "fallback_profiles": [
+        "codex-sol-high"
+      ]
+    },
+    "flows": {
+      "issue_authoring": {
+        "profile": "claude-fable-high",
+        "fallback_profiles": [],
+        "budget": {
+          "turns": 40
+        }
+      },
+      "implement": {
+        "profile": "claude-opus-high",
+        "fallback_profiles": [],
+        "budget": {
+          "turns": 140
+        }
+      },
+      "pre_review": {
+        "profile": "codex-sol-high",
+        "fallback_profiles": [],
+        "budget": {
+          "turns": 16
+        }
+      },
+      "pr_review": {
+        "profile": "claude-opus-high",
+        "fallback_profiles": [],
+        "budget": {
+          "turns": 16
+        }
+      },
+      "ci_fix": {
+        "profile": "claude-sonnet-medium",
+        "budget": {
+          "turns": 40
+        }
+      },
+      "address_review": {
+        "profile": "claude-opus-high",
+        "budget": {
+          "turns": 80
+        }
+      },
+      "address_issue_comment": {
+        "profile": "claude-sonnet-medium",
+        "budget": {
+          "turns": 60
+        }
+      },
+      "conflict_fix": {
+        "profile": "claude-sonnet-medium",
+        "budget": {
+          "turns": 40
+        }
+      },
+      "epic_finalize": {
+        "profile": "claude-opus-high",
+        "budget": {
+          "turns": 60
+        }
+      },
+      "apply_suggestion": {
+        "profile": "codex-luna-medium",
+        "fallback_profiles": [
+          "claude-haiku-none"
+        ],
+        "budget": {
+          "turns": 4
+        }
+      },
+      "retro": {
+        "profile": "codex-astra-high",
+        "fallback_profiles": [],
+        "budget": {
+          "turns": 8
+        }
+      }
+    }
+  },
+  "automerge": {
+    "target": [
+      {
+        "base": "main",
+        "arm_github_automerge": false,
+        "bot_reviewer_approve_needed": true,
+        "human_reviewer_approve_needed": true,
+        "human_reviewer": "example-user"
+      },
+      {
+        "base": "epic/*",
+        "arm_github_automerge": false,
+        "bot_reviewer_approve_needed": true,
+        "human_reviewer_approve_needed": false,
+        "human_reviewer": "example-user"
+      }
+    ],
+    "epic_finalize": {
+      "base": "main",
+      "head": "epic/*",
+      "bot_reviewer_approve_needed": true,
+      "human_reviewer_approve_needed": true,
+      "human_reviewer": "example-user"
+    },
+    "restricted_paths": [
+      ".env*",
+      "**/.env*",
+      "*.pem",
+      "*.key",
+      "*.p12",
+      "*.pfx",
+      ".github/workflows/**",
+      ".github/actions/**",
+      ".github/CODEOWNERS",
+      "CODEOWNERS",
+      "Dockerfile*",
+      "**/Dockerfile*",
+      "deploy/**",
+      "**/deploy/**",
+      "firebase.json",
+      ".firebaserc",
+      "db/migrations/**",
+      "atc/db/**",
+      "scripts/setup_github_apps.py",
+      "public/install.sh*",
+      "AGENTS.md",
+      "**/AGENTS.md",
+      "CLAUDE.md",
+      "**/CLAUDE.md",
+      "GEMINI.md",
+      "OPERATOR.md",
+      ".claude/**",
+      ".agents/**",
+      ".specify/**",
+      "atc/auth/**",
+      "atc/api/deps.py",
+      "atc/api/webhooks.py",
+      "atc/api/runner_v1.py",
+      "atc/settings.py",
+      "atc/tenancy.py",
+      "atc/protocol.py",
+      "atc/projectconfig/**",
+      "atc/github/apps.py",
+      "atc/github/webhooks.py",
+      "atc/github/client.py",
+      "atc/store/identity.py",
+      "atc/store/workspace.py",
+      "atc/store/leases.py",
+      "atc/store/jobs.py",
+      "atc/store/verdicts.py",
+      "atc/store/actions.py",
+      "atc/scheduler.py",
+      "atc/actions.py",
+      "atc/verdicts.py",
+      "atc/flows/mergepolicy.py",
+      "atc/flows/targetmerge.py",
+      "atc/flows/reconcile.py",
+      "atc/flows/deploy_gate.py",
+      "atc/flows/credential*.py",
+      "autop_runner/credentials/**",
+      "autop_runner/credstore.py",
+      "autop_runner/protocol.py",
+      "autop_runner/config.py",
+      "autop_runner/client.py",
+      "autop_runner/worker.py",
+      "autop_runner/hooks/**",
+      "autop_runner/setup/**",
+      "autop_runner/skills/**",
+      "autop_runner/executor/runtime*.py",
+      "autop_runner/executor/external.py",
+      "autop_runner/executor/publication*.py",
+      "autop_runner/executor/routing.py",
+      "autop_runner/executor/credential*.py",
+      "autop_runner/tools/dependency_guard.py",
+      "src/lib/session.ts",
+      "src/api/client.ts",
+      "src/components/SessionProvider.tsx",
+      "atc/app.py",
+      "atc/redact.py",
+      "atc/logconfig.py",
+      "autop_runner/redact.py",
+      "autop_runner/executor/retro*.py",
+      "atc/flows/retro.py"
+    ]
+  },
+  "review": {
+    "skip_files": []
+  },
+  "scheduler": {
+    "max_agents": 1,
+    "poll_minutes": 5,
+    "engine": "deterministic"
+  },
+  "question_mentions": {
+    "autop-dev/atc": [
+      "@example-user"
+    ],
+    "autop-dev/runner": [
+      "@example-user"
+    ],
+    "autop-dev/web": [
+      "@example-user"
+    ],
+    "autop-dev/landing": [
+      "@example-user"
+    ],
+    "autop-dev/control": [
+      "@example-user"
+    ]
+  },
+  "obligatory_reviewers": {
+    "autop-dev/atc": [
+      "example-user"
+    ],
+    "autop-dev/runner": [
+      "example-user"
+    ],
+    "autop-dev/web": [
+      "example-user"
+    ],
+    "autop-dev/landing": [
+      "example-user"
+    ],
+    "autop-dev/control": [
+      "example-user"
+    ]
+  },
+  "prompt_appends": {
+    "implement": "Build AUTOP as a standalone, multi-tenant Development Autopilot. Follow the target AGENTS.md and the assigned commit-pinned user story; preserve the source core semantics unless control records an approved change. Keep all tenant access workspace-scoped, enforce organisation ownership, preserve credential boundaries and lease fencing, and keep model execution on runners. Never modify the source Autopilot installation, active runner, live plane, production resources, or project policy. Run the repository gates and verify the full diff. Attach desktop/mobile proof for UI changes. Record decisions in control when authorized; otherwise propose them in the PR. Leave merging and board transitions to ATC.",
+    "pre_review": "Independently verify the draft against the pinned story and acceptance criteria. Inspect tenancy, organisation boundaries, credential exposure, current-epoch checks, transactional lease/audit updates, webhook verification and deduplication, and cross-repo protocol compatibility. Verify claimed tests against changed behavior. Distinguish BLOCKING, SHOULD, and NIT. Restricted paths require a clear human-review note, not an automatic code rejection; retain the required verdict format.",
+    "pr_review": "Review the supplied range against the pinned story and project invariants. Use the Codex pre-review as evidence, but independently check the diff and any claimed fixes. Block only substantiated correctness, security, acceptance-criteria, or invariant violations; identify the path, line, consequence, and required correction. Keep SHOULD and NIT nonblocking. Clearly flag migrations, deployment, credentials, policy, and execution-boundary changes for example-user. Approve when no BLOCKING finding remains; human-review requirements alone must not change the substantive code verdict. Preserve the required verdict format and incremental review scope.",
+    "ci_fix": "Reproduce the specific failing check and fix its root cause with the smallest change consistent with the pinned story. Preserve required checks and assertions; do not hide failures, remove gates, or change deployment settings merely to make CI green. Run the target repository gates and publish evidence on the existing PR.",
+    "address_review": "Verify each supplied finding against the current head and pinned story. Fix genuine blockers with behavior-focused regression coverage; explain any justified decline precisely. Preserve project invariants, inspect the final complete diff, and rerun affected tests plus required gates. Keep unrelated refactors and neighboring stories out of this revision.",
+    "address_issue_comment": "Apply only the trusted request in the packet within this issue and pinned story. Prefer a minimal change and verify the relevant acceptance criteria. If the request changes product requirements or the pinned design, use the existing question/handoff process rather than inventing a replacement specification.",
+    "conflict_fix": "Merge the actual PR base into the existing pushed branch. Preserve both sides of the intended behavior and the assigned story, avoid unrelated edits, and run the repository gates. Keep public history intact and use the prescribed handoff when an unresolved product choice prevents a faithful merge.",
+    "epic_finalize": "Prepare the epic integration PR only after its constituent stories and cross-repo contracts agree. Preserve the Integration branch and pinned spec references. Report unresolved human tasks and deployment blockers; never clear holds or perform production operations. Include acceptance-criteria coverage, repository gate evidence, and the effects of the existing main CI deployment workflows. Leave the final merge to ATC after example-user approval."
+  },
+  "implement_timeout_seconds": 3600,
+  "branches": {},
+  "apply_suggestions": false,
+  "source_of_truth": "autop-dev/control",
+  "_note": "Project draft: stories integrate into epic branches automatically; main and restricted paths require example-user. Existing scheduler cadence and concurrency are preserved. No scheduled retrospective is enabled.",
+  "_control_review_note": "Control currently has no CI workflow. Its review does not wait for CI; the merge policy still refuses PRs with no checks.",
+  "_astra_note": "Retro uses gpt-6-astra with high effort. Requires runner protocol 7 and Codex CLI 0.160.0 or newer. No daily retro hour is configured."
+}

@@ -1,0 +1,88 @@
+# Edge for api.autop.dev. Caddy obtains and renews the certificate itself
+# (ACME, HTTP-01/TLS-ALPN-01 on 80/443); the only things to configure are the
+# hostname and the console's origin, taken from deploy/.env. Validate with the
+# official image:
+#   docker run --rm -e ATC_API_HOST=api.autop.dev \
+#     -e ATC_WEB_ORIGIN=https://app.autop.dev \
+#     -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+#     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+{$ATC_API_HOST} {
+	encode zstd gzip
+
+	# Body limits. GitHub caps webhook payloads at 25 MB (a large `push`), so
+	# the App webhook routes admit that much (atc re-checks the same cap before
+	# reading, atc.github.webhooks.MAX_BODY_BYTES); every other route —
+	# console JSON, runner protocol events — stays small.
+	@webhooks path /webhooks/*
+	@not_webhooks not path /webhooks/*
+	request_body @webhooks {
+		max_size 25MiB
+	}
+	request_body @not_webhooks {
+		max_size 4MB
+	}
+
+	# Readiness-gated routing: Caddy polls /readyz (database reachable and the
+	# schema revision exactly this release's) and sends traffic only while it
+	# answers 200; otherwise clients get 503 from Caddy and GitHub marks the
+	# delivery failed for redelivery. Long-polls from runners last up to
+	# ATC_RUNNER_CLAIM_WAIT_SECONDS; the response timeout stays well above it.
+	reverse_proxy atc:8000 {
+		health_uri /readyz
+		health_interval 10s
+		health_timeout 5s
+		health_status 200
+		transport http {
+			response_header_timeout 120s
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# The answers Caddy composes itself — 503 while no upstream passes /readyz,
+	# 502 for a refused, reset or closed upstream connection, 504 past the
+	# response timeout — carried no CORS headers (only atc adds them), so the
+	# console's credentialed fetch was rejected by the browser before it could
+	# read the status and the shell said "Autop API unreachable" for every
+	# plane restart or stall (2026-10-20: three windows, 333 such 503s). One
+	# 503 with the console's CORS headers lets the shell say "temporarily
+	# unavailable" and keep polling. Runners treat every 5xx alike
+	# (PlaneUnavailable, retry) and GitHub redelivers a webhook on any 5xx, so
+	# folding 502/504 into 503 changes nothing for them. Client errors (413
+	# from the body limits) keep Caddy's default answer.
+	handle_errors {
+		@plane_down expression `{err.status_code} >= 500`
+		handle @plane_down {
+			header {
+				Access-Control-Allow-Origin {$ATC_WEB_ORIGIN}
+				Access-Control-Allow-Credentials true
+				Vary Origin
+				Content-Type application/json
+				-Server
+			}
+			respond `{"detail":"Autop is temporarily unavailable"}` 503
+		}
+	}
+
+	# JSON access log with no query strings anywhere (D25): the sign-in
+	# callback's query carries a single-use code and the state nonce, and the
+	# sign-in start answers with a Location carrying the state. Referer can
+	# carry either back. Cookie, Set-Cookie and Authorization are redacted by
+	# Caddy by default. Rotation is the Docker log driver's (compose.yml).
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp \?.*$ ?[query]
+				request>headers>Referer delete
+				resp_headers>Location regexp \?.*$ ?[query]
+			}
+		}
+	}
+}

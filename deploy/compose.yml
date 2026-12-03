@@ -1,0 +1,203 @@
+# Production and local stack for api.autop.dev (deploy/README.md, RUNBOOK.md).
+#
+#   production:  docker compose -f deploy/compose.yml --env-file deploy/.env --profile prod up -d
+#   local db:    docker compose -f deploy/compose.yml --env-file deploy/.env --profile dev up -d postgres-dev
+#
+# The `migrate` service must succeed before `atc` starts, so intake can never
+# open against a stale schema; Caddy starts only once `atc` answers /readyz and
+# keeps routing gated on it. Caddy is the only service with published ports in
+# production; PostgreSQL is reachable only on the Compose network. The `dev`
+# profile's `postgres-dev` publishes 127.0.0.1:5433 for a locally running
+# uvicorn (port 8000) and never collides with the Autopilot receiver (8787).
+#
+# Memory budget (e2-micro, 1 GB RAM + 1 GB swap as a safety net): limits are
+# ceilings, not reservations. Typical resident use at alpha is roughly
+# postgres 60-120 MB, atc 120-180 MB, caddy 30-50 MB, backup < 10 MB idle, plus
+# the Docker daemon and Debian (~250 MB). Sustained swap use is the trigger to
+# resize to e2-small (deploy/README.md).
+#
+# Local rehearsal overrides (never used in production): ATC_ENV_FILE and
+# ATC_KEYS_DIR point at throwaway files, ATC_HTTP_PORT / ATC_HTTPS_PORT move
+# the published ports (deploy/rehearse.sh).
+
+name: atc
+
+x-logging: &logging
+  # Rotated on the host by the Docker daemon; `docker compose logs` reads it.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-postgres: &postgres
+  # Pinned by digest, like caddy: release.sh never recreates postgres and only
+  # pulls what the VM lacks, so a floating tag would never refresh. Taking a
+  # new digest is an operator step (RUNBOOK.md, PostgreSQL minor update).
+  # deploy/backup/Dockerfile uses the same digest so pg_dump matches.
+  image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+  restart: unless-stopped
+  logging: *logging
+  environment:
+    POSTGRES_USER: ${ATC_DB_USER:-atc}
+    POSTGRES_PASSWORD: ${ATC_DB_PASSWORD:?set ATC_DB_PASSWORD in deploy/.env}
+    POSTGRES_DB: ${ATC_DB_NAME:-atc}
+    POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+  # Sized for the alpha e2-micro (1 GB RAM); raise with the VM. 40 connections
+  # cover one uvicorn worker's pool (ATC_DB_POOL_SIZE 10), migrate and backup.
+  command:
+    - postgres
+    - -c
+    - shared_buffers=128MB
+    - -c
+    - effective_cache_size=256MB
+    - -c
+    - work_mem=4MB
+    - -c
+    - maintenance_work_mem=32MB
+    - -c
+    - max_connections=40
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U ${ATC_DB_USER:-atc} -d ${ATC_DB_NAME:-atc}"]
+    interval: 5s
+    timeout: 5s
+    retries: 24
+    start_period: 10s
+
+x-atc-image: &atc-image
+  image: ${ATC_IMAGE:-autop/atc}:${ATC_TAG:-local}
+  build: ..
+
+services:
+  postgres:
+    <<: *postgres
+    mem_limit: 320m
+    shm_size: 128m
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    profiles: ["prod"]
+
+  postgres-dev:
+    <<: *postgres
+    ports:
+      - "127.0.0.1:${ATC_DEV_DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata-dev:/var/lib/postgresql/data
+    profiles: ["dev"]
+
+  migrate:
+    <<: *atc-image
+    command: ["python", "-m", "atc.db.migrate"]
+    restart: "no"
+    logging: *logging
+    mem_limit: 192m
+    # Only what the migration needs; not the App keys or secrets.
+    # ATC_DB_PASSWORD_URL is the password URL-encoded by render_env.py; an env
+    # file without it (local runs, rehearsal) falls back to the raw password.
+    environment:
+      ATC_DATABASE_URL: postgresql://${ATC_DB_USER:-atc}:${ATC_DB_PASSWORD_URL:-${ATC_DB_PASSWORD}}@postgres:5432/${ATC_DB_NAME:-atc}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["prod"]
+
+  atc:
+    <<: *atc-image
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 320m
+    env_file: ${ATC_ENV_FILE:-.env}
+    environment:
+      ATC_DATABASE_URL: postgresql://${ATC_DB_USER:-atc}:${ATC_DB_PASSWORD_URL:-${ATC_DB_PASSWORD}}@postgres:5432/${ATC_DB_NAME:-atc}
+      # Reported by /healthz and /readyz so a deploy can be verified by commit.
+      ATC_BUILD: ${ATC_TAG:-local}
+    volumes:
+      # App private keys are files, referenced by ATC_*_PRIVATE_KEY_PATH in .env.
+      - ${ATC_KEYS_DIR:-./keys}:/srv/atc/keys:ro
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Long-polls last up to ATC_RUNNER_CLAIM_WAIT_SECONDS; let them finish.
+    stop_grace_period: 45s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    profiles: ["prod"]
+
+  caddy:
+    # Pinned by digest: a floating `caddy:2` is pulled once and then never
+    # refreshed, because release.sh only pulls images the VM lacks. Bump the
+    # digest (`docker buildx imagetools inspect caddy:2`) to take an update.
+    image: caddy:2@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 128m
+    ports:
+      - "${ATC_HTTP_PORT:-80}:80"
+      - "${ATC_HTTPS_PORT:-443}:443"
+      - "${ATC_HTTPS_PORT:-443}:443/udp"
+    environment:
+      ATC_API_HOST: ${ATC_API_HOST:?set ATC_API_HOST in deploy/.env}
+      # The console origin named in Caddy's own error answers (Caddyfile).
+      ATC_WEB_ORIGIN: ${ATC_WEB_ORIGIN:?set ATC_WEB_ORIGIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # The admin API listens on the container's loopback only.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      atc:
+        condition: service_healthy
+    profiles: ["prod"]
+
+  backup:
+    # Nightly encrypted dump (deploy/backup/backup.sh `schedule`); one-off:
+    #   docker compose … run --rm backup once
+    build: ./backup
+    image: ${ATC_BACKUP_IMAGE:-autop/atc-backup}:${ATC_TAG:-local}
+    command: ["schedule"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 160m
+    init: true
+    # Explicit variables only — the backup job never sees the App keys,
+    # webhook secrets or session secret in deploy/.env.
+    environment:
+      PGHOST: postgres
+      PGUSER: ${ATC_DB_USER:-atc}
+      PGPASSWORD: ${ATC_DB_PASSWORD}
+      PGDATABASE: ${ATC_DB_NAME:-atc}
+      ATC_BACKUP_AGE_RECIPIENT: ${ATC_BACKUP_AGE_RECIPIENT:-}
+      ATC_BACKUP_BUCKET: ${ATC_BACKUP_BUCKET:-}
+      ATC_BACKUP_UPLOAD: ${ATC_BACKUP_UPLOAD:-gcs}
+      ATC_BACKUP_AT: ${ATC_BACKUP_AT:-03:15}
+      ATC_BACKUP_KEEP_LOCAL_DAYS: ${ATC_BACKUP_KEEP_LOCAL_DAYS:-3}
+    volumes:
+      - backups:/backups
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["prod", "backup"]
+
+volumes:
+  pgdata:
+  pgdata-dev:
+  caddy_data:
+  caddy_config:
+  backups:

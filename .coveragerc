@@ -1,0 +1,15 @@
+# Coverage for the CI `python` job (AGENTS.md: measured in CI only; the local
+# gate commands are unchanged). An ini file because this repo has no
+# pyproject.toml by design (see ruff.toml). scripts/coverage_gate.py reads the
+# JSON report against coverage-baseline.json and coverage-floors.json.
+[run]
+branch = true
+source = atc
+# The production entrypoint: uvicorn and logging wiring no test can run.
+omit = atc/serve.py
+
+[report]
+show_missing = true
+
+[json]
+output = coverage.json

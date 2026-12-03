@@ -1,0 +1,22 @@
+# The build context is the repo root; only atc/, db/ and requirements.txt are
+# copied, but everything here is also kept out of the context itself so the
+# App keys and the production .env can never be sent to a (possibly remote)
+# builder or cached in a layer by a future COPY.
+deploy/.env
+deploy/.env.*
+!deploy/.env.example
+deploy/keys/
+deploy/*.local.json
+deploy/data/
+**/*.pem
+**/*.key
+.git/
+.github/
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+tests/
+**/.DS_Store
+deploy/.rehearsal/

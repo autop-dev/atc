@@ -1,0 +1,8 @@
+[
+  {"path": "atc/tenancy.py", "lines": 100, "branches": 100},
+  {"path": "atc/redact.py", "lines": 100, "branches": 100},
+  {"path": "atc/protocol.py", "lines": 100, "branches": 100},
+  {"path": "atc/github/webhooks.py", "lines": 100, "branches": 100},
+  {"path": "atc/auth/sessions.py", "lines": 100, "branches": 100},
+  {"path": "atc/api/deps.py", "lines": 100, "branches": 100}
+]

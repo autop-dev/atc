@@ -1,0 +1,419 @@
+{
+  "agents": {
+    "profiles": {},
+    "defaults": {
+      "runtime": "claude",
+      "backend": null,
+      "model": "opus",
+      "thinking": "none",
+      "effort": null,
+      "extra_args": [],
+      "budget": {
+        "turns": 30
+      },
+      "fallback_profiles": [],
+      "routing": {
+        "enabled": false,
+        "cheap": {}
+      }
+    },
+    "flows": {
+      "issue_authoring": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "fable",
+        "thinking": "think-hard",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 30
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "implement": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 140
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "finalize": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 120
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "ci_fix": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 30
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "address_review": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 80
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "address_issue_comment": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 80
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "apply_suggestion": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "haiku",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 4
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "sweep": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 60
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "conflict_fix": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "sonnet",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 40
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "epic_finalize": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "sonnet",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 60
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "retro": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 30
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "epic_human_followups": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 30
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "pr_review": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 8
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "pre_review": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "sonnet",
+        "thinking": "none",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 8
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      },
+      "audit": {
+        "runtime": "claude",
+        "backend": null,
+        "model": "opus",
+        "thinking": "think-hard",
+        "effort": null,
+        "extra_args": [],
+        "budget": {
+          "turns": 60
+        },
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": false,
+          "cheap": {}
+        }
+      }
+    }
+  },
+  "automerge": {
+    "target": [],
+    "epic_finalize": null,
+    "restricted_paths": [
+      ".env*",
+      "**/.env*",
+      ".github/workflows/**",
+      ".github/actions/**",
+      "migrations/**",
+      "**/migrations/**",
+      "*.pem",
+      "*.key",
+      "Dockerfile*",
+      "deploy/**",
+      "ecosystem.config.js"
+    ]
+  },
+  "review": {
+    "skip_files": [],
+    "approval_gate": "blocking",
+    "feedback": {
+      "humans": "write",
+      "bots": {},
+      "max_rounds_per_head": 2
+    }
+  },
+  "review_ci": {},
+  "scheduler": {
+    "poll_minutes": 5,
+    "max_agents": 1,
+    "engine": "deterministic",
+    "retro_hour": null
+  },
+  "limits": {
+    "fix_attempts": 2,
+    "pre_review_rounds": 6,
+    "epic_finding_rounds": 10,
+    "pre_review_attempts": 2,
+    "review_attempts": 2,
+    "reviewer_rounds": 2
+  },
+  "question_mentions": {},
+  "obligatory_reviewers": {},
+  "prompt_appends": {
+    "issue_authoring": "",
+    "implement": "",
+    "finalize": "",
+    "ci_fix": "",
+    "address_review": "",
+    "address_issue_comment": "",
+    "apply_suggestion": "",
+    "sweep": "",
+    "conflict_fix": "",
+    "epic_finalize": "",
+    "retro": "",
+    "epic_human_followups": "",
+    "pr_review": "",
+    "pre_review": "",
+    "audit": ""
+  },
+  "implement_timeout_seconds": 3600,
+  "branches": {},
+  "apply_suggestions": false,
+  "source_of_truth": null,
+  "audit": {
+    "floor": "S2"
+  },
+  "git_identity": {
+    "name": "${coder_name}",
+    "email": "${coder_email}"
+  },
+  "_help": {
+    "scheduler": "poll_minutes: 5 sweeps the board every 5 minutes; 0 disables automatic sweeps (Sweep now still runs one); retro_hour: null disables daily retrospectives (otherwise UTC hour 0\u201323).",
+    "limits": "fix_attempts: attempts per PR or epic for ci_fix, conflict_fix and epic_finalize (and consecutive crashes of one job) before Autop labels needs-human (default 2); pre_review_rounds: review-and-repair rounds on a draft before it is handed to review (default 6); epic_finding_rounds: rounds of filed bugs an epic finalize may raise before needs-human (default 10); pre_review_attempts: pre-review attempts on one unchanged PR head before needs-human (default 2); review_attempts: coder rounds answering a bot review before needs-human (default 2); reviewer_rounds: automatic Reviewer App reviews per PR before a forced re-review is required (default 2). Each 1\u201350.",
+    "review": "skip_files: globs the reviewer ignores. approval_gate: the finding severity that blocks approval (blocking, should, or an object of repository patterns). feedback.humans: whose PR comments and reviews become the Coder's feedback \u2014 write (owners, members, collaborators; default), any (every GitHub user), none (only @autop-coder mentions by people with write access). feedback.bots: per repository ('*' for all) the external reviewer bot logins, e.g. copilot-pull-request-reviewer[bot], whose reviews with inline comments the Coder addresses (default {}; no external reviewers enabled); Autop's own Apps are never governed by this list. feedback.max_rounds_per_head: how many such bot reviews are addressed on one PR head before Autop labels needs-human (1\u201310, default 2).",
+    "agents": "Every flow is explicit. Pre-review uses Sonnet independently of Opus implementation. Replace routes with a runtime/model installed on your runner. budget.turns is the preferred spelling of max_turns. effort applies to Codex; thinking applies to Claude. profiles may hold reusable routes selected with profile.",
+    "optional": "_examples are documentation, not active settings. Replace org/repo and GitHub logins before copying entries into the active sections. Empty automerge.target and null epic_finalize disable automatic merging.",
+    "review_ci": "Retained for compatibility; CI gates merging, not starting automated review.",
+    "git_identity": "Filled with the Coder App public bot identity when this project is created."
+  },
+  "_examples": {
+    "agents": {
+      "profiles": {
+        "my-reviewer": {
+          "runtime": "claude",
+          "backend": null,
+          "model": "sonnet",
+          "thinking": "none",
+          "extra_args": [],
+          "budget": {
+            "turns": 8
+          }
+        }
+      },
+      "flow": {
+        "profile": "my-reviewer",
+        "fallback_profiles": [],
+        "routing": {
+          "enabled": true,
+          "cheap": {
+            "runtime": "claude",
+            "model": "haiku",
+            "thinking": "none",
+            "extra_args": [],
+            "budget": {
+              "turns": 4
+            }
+          }
+        }
+      }
+    },
+    "automerge": {
+      "target": [
+        {
+          "base": "main",
+          "repos": [
+            "org/repo"
+          ],
+          "arm_github_automerge": false,
+          "bot_reviewer_approve_needed": true,
+          "human_reviewer_approve_needed": true,
+          "human_reviewer": "your-github-login"
+        }
+      ],
+      "epic_finalize": {
+        "base": "main",
+        "head": "epic/*",
+        "repos": [
+          "org/repo"
+        ],
+        "bot_reviewer_approve_needed": true,
+        "human_reviewer_approve_needed": true,
+        "human_reviewer": "your-github-login"
+      }
+    },
+    "review_ci": {
+      "org/repo": true
+    },
+    "question_mentions": {
+      "org/repo": [
+        "@your-github-login"
+      ]
+    },
+    "obligatory_reviewers": {
+      "org/repo": [
+        "your-github-login"
+      ]
+    },
+    "branches": {
+      "org/repo": {
+        "dev": "develop",
+        "prod": "main"
+      }
+    },
+    "source_of_truth": "org/control"
+  }
+}

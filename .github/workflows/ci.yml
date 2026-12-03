@@ -1,0 +1,304 @@
+# CI for autopilot-atc. A pull request into main runs the gates; a merge to
+# main runs only the `deploy` job (control C80): the PR already passed the
+# full gate set, and rerunning three shards, coverage and the image builds on
+# every merge doubled this repository's Actions spend for no new evidence. A
+# red release on main is still filed by ATC's main-failure report (any `push`
+# workflow on the default branch). A manual dispatch runs the gates and, on
+# main, the release side by side. The release stays in this file because the
+# deploy identity's workload identity provider admits only this workflow file
+# on main (deploy/CI.md).
+#
+# The gates: the AGENTS.md checks plus a Compose config check so
+# deploy/ cannot drift into something that no longer parses. The suite runs
+# as PYTEST_SHARDS parallel `tests` jobs, each a deterministic third of the
+# collection (tests/conftest.py's PYTEST_ATC_SHARD* hook, tests/sharding.py)
+# on two xdist workers against its own PostgreSQL container: it is CPU-bound
+# on a two-core runner, and branch coverage forces coverage.py's C tracer on
+# Python 3.13, so more jobs, not more workers, cut the wall clock. Each shard
+# uploads its coverage data; the one `coverage` job combines them, prints the
+# full term-missing report and runs scripts/coverage_gate.py, which holds the
+# total to coverage-baseline.json and the hazard modules to
+# coverage-floors.json; coverage is CI-only. ruff runs in the `lint` job.
+name: CI
+
+on:
+  # PRs into `epic/*` integration branches run no CI (control C56): ATC merges
+  # children on its own `Autop / …` statuses, and the epic release PR into
+  # main carries the whole integration through these gates.
+  pull_request:
+    branches: [main]
+    # `ready_for_review` so the first non-draft head gets its run.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Never cancel an in-flight production release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  # Must equal the exact pin in requirements-dev.txt; tests/test_lint_config.py
+  # asserts they agree.
+  RUFF_VERSION: "0.16.0"
+  # Same contract for the pytest-cov pin.
+  PYTEST_COV_VERSION: "7.1.0"
+  # The `tests` matrix below lists shards 0 … PYTEST_SHARDS-1;
+  # tests/test_ci_sharding.py asserts they agree.
+  PYTEST_SHARDS: "3"
+
+jobs:
+  tests:
+    # Draft heads run no CI (spend review 2026-10-18): Autop's coder runs the
+    # full gates before every push and its pre-review loop pushes many draft
+    # heads per story; three shards plus coverage per head were most of this
+    # repository's Actions minutes. A push to main runs no gate (C80).
+    if: >-
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    timeout-minutes: 12
+    env:
+      ATC_TEST_DATABASE_URL: postgresql://atc:atc@127.0.0.1:5433/atc_test
+      PYTEST_ATC_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # A step, not a service container: services start before any step, so
+      # they cannot use the Docker Hub mirror (#109).
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: bash scripts/ci_docker_mirror.sh postgres:17
+      # Durability off: the database is discarded with the job.
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name postgres -p 127.0.0.1:5433:5432 \
+            -e POSTGRES_USER=atc -e POSTGRES_PASSWORD=atc -e POSTGRES_DB=atc_test \
+            --health-cmd "pg_isready -h 127.0.0.1 -U atc -d atc_test" \
+            --health-interval 2s --health-timeout 5s --health-retries 30 \
+            postgres:17 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          for _ in $(seq 60); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' postgres)
+            if [ "$status" = healthy ]; then exit 0; fi
+            if [ "$status" = unhealthy ] || [ "$(docker inspect --format '{{.State.Running}}' postgres)" != true ]; then break; fi
+            sleep 2
+          done
+          docker logs postgres
+          exit 1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      # No per-shard report: a partial term-missing would mislead. The xdist
+      # header line carries this shard's collected item count.
+      # Step env: a job's `env` cannot read the workflow's `env` context.
+      - name: Run shard ${{ matrix.shard }} of ${{ env.PYTEST_SHARDS }}
+        env:
+          PYTEST_ATC_SHARD_COUNT: ${{ env.PYTEST_SHARDS }}
+        run: pytest -v --cov --cov-branch --cov-report=
+      - name: Name the coverage data file after the shard
+        if: ${{ !cancelled() }}
+        run: mv .coverage ".coverage.shard-$PYTEST_ATC_SHARD"
+      # upload-artifact skips dot-files unless told otherwise.
+      - name: Upload coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coverage-data-shard-${{ matrix.shard }}
+          path: .coverage.shard-*
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    needs: tests
+    # Skipped with `tests` anyway; explicit so a push to main never gates.
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      # The same coverage.py that wrote the shards' data.
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: coverage-data-shard-*
+          merge-multiple: true
+          path: coverage-data
+      # Never gate on a partial total.
+      - name: Check every shard reported
+        run: bash scripts/ci_coverage_shards.sh coverage-data "$PYTEST_SHARDS"
+      - run: coverage combine coverage-data/.coverage.shard-*
+      # The full term-missing report (.coveragerc show_missing) goes to the
+      # job log, never filtered.
+      - run: coverage report
+      - run: coverage json
+      - name: Coverage gate (ratchet and hazard-module floors)
+        run: >-
+          python scripts/coverage_gate.py --coverage coverage.json
+          --baseline coverage-baseline.json --floors coverage-floors.json
+      - name: Upload coverage.json
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coverage-atc
+          path: coverage.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  lint:
+    # Draft heads run no CI (spend review 2026-10-18): Autop's coder runs the
+    # full gates before every push and its pre-review loop pushes many draft
+    # heads per story; three shards plus coverage per head were most of this
+    # repository's Actions minutes. A push to main runs no gate (C80).
+    if: >-
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff format --check .
+      - run: ruff check . --output-format=github
+
+  deployment-checks:
+    # Draft heads run no CI (spend review 2026-10-18): Autop's coder runs the
+    # full gates before every push and its pre-review loop pushes many draft
+    # heads per story; three shards plus coverage per head were most of this
+    # repository's Actions minutes. A push to main runs no gate (C80).
+    if: >-
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # caddy:2 and the Dockerfiles' FROM images below (#109).
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: bash scripts/ci_docker_mirror.sh caddy:2 python:3.13-slim postgres:17
+      - name: Validate Compose file
+        run: |
+          cp deploy/.env.example deploy/.env
+          docker compose -f deploy/compose.yml --env-file deploy/.env --profile prod config -q
+          docker compose -f deploy/compose.yml --env-file deploy/.env --profile dev config -q
+      - name: Validate Caddyfile with the official image
+        run: |
+          docker run --rm -e ATC_API_HOST=api.autop.dev \
+            -e ATC_WEB_ORIGIN=https://app.autop.dev \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Shell scripts (bash -n, shellcheck)
+        run: |
+          for f in deploy/*.sh deploy/backup/*.sh scripts/*.sh; do bash -n "$f"; done
+          shellcheck -S warning deploy/*.sh deploy/backup/*.sh scripts/*.sh
+      - name: Build images
+        run: |
+          docker build -t atc:ci .
+          docker build -t atc-backup:ci deploy/backup
+
+  deploy:
+    name: deploy ATC
+    # No `needs` (C80): the merged PR passed the gates; a push runs only this.
+    if: >-
+      github.repository == 'autop-dev/atc' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUDSDK_CORE_PROJECT: autopilot-88d34
+      CLOUDSDK_COMPUTE_ZONE: us-central1-a
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Package the exact tested commit
+        run: git archive --format=tar.gz --output "$RUNNER_TEMP/atc-$GITHUB_SHA.tar.gz" "$GITHUB_SHA"
+      - name: Collect non-secret production configuration
+        # Repository variables named ATC_* only; secrets live in Secret Manager
+        # and are read on the VM (deploy/render_env.py refuses a secret name here).
+        env:
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: jq 'with_entries(select(.key | startswith("ATC_")))' <<<"$VARS_JSON" > "$RUNNER_TEMP/atc-config.json"
+      - name: Skip superseded commits
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current_head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$current_head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping deployment: this commit is no longer the main branch head." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Authenticate to the VM without a stored key
+        if: steps.head.outputs.current == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: autopilot-88d34
+          workload_identity_provider: projects/1047575512305/locations/global/workloadIdentityPools/atc-github/providers/github
+          service_account: atc-deploy@autopilot-88d34.iam.gserviceaccount.com
+      # setup-gcloud must see auth's exported credentials to select the active
+      # service account; OS Login cannot infer it from the credential override.
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        if: steps.head.outputs.current == 'true'
+      - name: Upload code through IAP and OS Login
+        timeout-minutes: 3
+        if: steps.head.outputs.current == 'true'
+        run: |
+          # Use IAP's socket listener: its stdin ProxyCommand transport can
+          # deadlock bulk SFTP uploads. SSH still uses OS Login and host checks.
+          gcloud compute start-iap-tunnel atc-api 22 --local-host-port=127.0.0.1:2200 \
+            > "$RUNNER_TEMP/iap-upload.log" 2>&1 &
+          tunnel_pid=$!
+          trap 'kill "$tunnel_pid" 2>/dev/null || true' EXIT
+          timeout 30 bash -c 'until nc -z 127.0.0.1 2200; do sleep 1; done'
+          gcloud compute scp --quiet --ssh-key-expire-after=1h \
+            --scp-flag='-oProxyCommand=nc 127.0.0.1 2200' \
+            "$RUNNER_TEMP/atc-$GITHUB_SHA.tar.gz" "$RUNNER_TEMP/atc-config.json" deploy/release.sh atc-api:~/
+      - name: Release on the VM
+        id: release
+        if: steps.head.outputs.current == 'true'
+        run: |
+          # systemd owns the process if the Actions runner loses its connection;
+          # flock on the VM also prevents overlapping manual/CI deployments.
+          release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash deploy/vm-release.sh \
+            "sudo systemd-run --unit=atc-deploy-$release --wait --collect --property=RuntimeMaxSec=1800 bash \"\$HOME/release.sh\" '$GITHUB_SHA' '$release' \"\$HOME/atc-$GITHUB_SHA.tar.gz\" \"\$HOME/atc-config.json\""
+      # Read-only VM steps retry any failed attempt (deploy/vm-read.sh); the
+      # release retries only a proved pre-session auth refusal.
+      - name: Read the release journal
+        timeout-minutes: 5
+        if: always() && steps.release.outcome != 'skipped'
+        run: |
+          release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash deploy/vm-read.sh "sudo journalctl --unit=atc-deploy-$release --no-pager --lines=100"
+      - name: Verify the running release
+        timeout-minutes: 5
+        if: steps.head.outputs.current == 'true'
+        run: |
+          set -o pipefail
+          bash deploy/vm-read.sh "sudo test \"\$(sudo cat /srv/atc/deployed-sha)\" = '$GITHUB_SHA' && sudo docker inspect --format '{{.Config.Image}} {{.State.Health.Status}}' atc-atc-1" \
+            | grep -Fx "autop/atc:$GITHUB_SHA healthy"
+          curl --fail --silent --show-error --retry 3 --max-time 30 https://api.autop.dev/readyz
+          echo "Deployed commit $GITHUB_SHA to https://api.autop.dev" >> "$GITHUB_STEP_SUMMARY"

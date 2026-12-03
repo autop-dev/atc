@@ -1,0 +1,11 @@
+pytest>=8
+# Parallel suite: pytest.ini passes `-n auto`, so the gate fails loudly without it.
+pytest-xdist>=3.6
+# Pinned exactly, not ranged: ruff's formatter output and default ruleset both
+# move between releases, so a range would let a `pip install` turn the lint gate
+# red without a code change. Must equal RUFF_VERSION in
+# .github/workflows/ci.yml — tests/test_lint_config.py asserts they agree.
+ruff==0.16.0
+# Coverage in CI (.coveragerc, scripts/coverage_gate.py). Pinned exactly for the
+# same reason as ruff: must equal PYTEST_COV_VERSION in .github/workflows/ci.yml.
+pytest-cov==7.1.0

@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+deploy/.env
+deploy/data/
+*.pem
+.DS_Store
+deploy/*.local.json
+deploy/.rehearsal/
+coverage.json
+.coverage*
+!.coveragerc

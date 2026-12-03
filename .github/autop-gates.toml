@@ -1,0 +1,46 @@
+# Autop's gate contract for this repository (control spec 059, C88). The runner
+# container has no PostgreSQL, Docker engine or shellcheck, so those gates are
+# CI-authoritative: a job lists them under "Gates not run locally" instead of
+# stopping, and the plane holds the merge until the named check passes.
+version = 1
+
+[[gate]]
+name = "ruff format"
+run = ".venv/bin/ruff format --check ."
+
+[[gate]]
+name = "ruff lint"
+run = ".venv/bin/ruff check ."
+
+[[gate]]
+name = "pytest"
+run = ".venv/bin/pytest -v"
+why = "Store and API tests skip without ATC_TEST_DATABASE_URL; CI runs them"
+
+[[gate]]
+name = "pytest against PostgreSQL and coverage"
+run = "PYTEST_ATC_SHARD=N pytest on three shards, then scripts/coverage_gate.py"
+where = "ci"
+ci_check = "coverage"
+why = "Needs a disposable PostgreSQL 17; coverage runs only after every shard passes"
+
+[[gate]]
+name = "Compose and Caddyfile config"
+run = "docker compose -f deploy/compose.yml --env-file deploy/.env --profile prod config -q"
+where = "ci"
+ci_check = "deployment-checks"
+why = "Needs a Docker engine"
+
+[[gate]]
+name = "shellcheck"
+run = "shellcheck -S warning deploy/*.sh deploy/backup/*.sh scripts/*.sh"
+where = "ci"
+ci_check = "deployment-checks"
+why = "shellcheck is not installed in the runner image"
+
+[[gate]]
+name = "image build"
+run = "docker build -t atc:ci . && docker build -t atc-backup:ci deploy/backup"
+where = "ci"
+ci_check = "deployment-checks"
+why = "Needs a Docker engine"

@@ -1,0 +1,77 @@
+# Ruff config for atc — the repo-wide Python lint gate (inherited from the Autopilot core).
+#
+# `ruff.toml` rather than `pyproject.toml`: this repo is a deployed service, not
+# a distributable package. It has no pyproject, and adding one would imply a
+# build/packaging story that doesn't exist (deployment is `requirements.txt` +
+# `update.sh`).
+#
+# The whole point of committing this is that "clean" must not depend on which
+# ruff happened to be installed. Ruff's *default* ruleset changes between
+# releases — the same unmodified tree reported 209 findings under one default and
+# 658 under an explicit selection — so both the ruleset and the version are
+# pinned: rules here, version in `requirements-dev.txt` and in
+# `.github/workflows/ci.yml`. `tests/test_lint_config.py` asserts those two
+# version pins never drift apart.
+#
+# Run the same two commands CI runs:
+#   .venv/bin/ruff format --check .
+#   .venv/bin/ruff check .
+
+target-version = "py313"
+
+# What the *formatter* wraps code to. 88 (ruff's default) is what this codebase
+# is already written to — its p95 line is 86 columns — so the formatter mostly
+# agrees with the existing text instead of rewrapping every signature.
+line-length = 88
+
+[lint]
+# Explicit, so a ruff upgrade can't silently widen or narrow the gate.
+select = [
+  "E",     # pycodestyle errors
+  "W",     # pycodestyle warnings
+  "F",     # pyflakes — unused/undefined names, the real bug catcher
+  "I",     # isort — deterministic import order
+  "UP",    # pyupgrade — keep up with target-version
+  "B",     # flake8-bugbear — likely-bug patterns
+  "C4",    # flake8-comprehensions
+  "SIM",   # flake8-simplify
+  "RUF",   # ruff-specific
+  "BLE",   # blind except — the tree already carries `# noqa: BLE001`, so this
+           # ruleset is what its authors believed they were linting under
+  "PIE",   # flake8-pie — misc unnecessary code
+  "FLY",   # flynt — static str.join → f-string
+  "FURB",  # refurb — modernizations
+]
+
+# Deliberately NOT selected: PL, S, ANN, D, TRY, ARG, EM, PTH, T20, G, A, TID,
+# LOG, PT, ISC — together ~4,300 findings on this tree. Adopting them is a style
+# rewrite, not a lint adoption. DTZ (naive datetimes) is excluded for a sharper
+# reason: every fix changes what `datetime.now()` returns, i.e. a behaviour
+# change. It is the best follow-up candidate of the set.
+
+[lint.pycodestyle]
+# E501 errors above 100, while the formatter still wraps code at 88. The
+# formatter structurally cannot wrap a long string literal, URL, or comment — at
+# a flat 88 it would leave 107 findings it can never fix, forcing E501 off
+# entirely. Splitting the two keeps E501 meaningful: it fires only on the
+# genuinely unreadable line.
+max-line-length = 100
+
+[lint.flake8-bugbear]
+# B008 flags function calls in argument defaults. For FastAPI, calling
+# `Form(...)`/`Depends(...)` in the default *is* the required idiom — rewriting
+# it would break the endpoint — so tell bugbear these calls are immutable rather
+# than suppressing the rule at each site.
+extend-immutable-calls = [
+  "fastapi.Depends",
+  "fastapi.Form",
+  "fastapi.Header",
+  "fastapi.Query",
+]
+
+[lint.per-file-ignores]
+# 65 findings, every one a throwaway test-double class (`class FakeProject:` with
+# a `calls = []` attribute). RUF012 wants `ClassVar[...]` annotations, which buy
+# real safety in production types and pure ceremony in a stub whose lifetime is
+# one test.
+"tests/**" = ["RUF012"]

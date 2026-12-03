@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# atc-diag — the only command the `atc-diag` service account may run as root
+# on the API VM (sudoers line in RUNBOOK §Diagnostics, decision D104).
+#
+# Fixed, read-only verbs. The account logs in with plain OS Login (no sudo, not
+# in the docker group), so it cannot read shared/.env or the App keys itself;
+# this script reads for it, and only what the console already shows plus the
+# plane's scrubbed logs:
+#
+#   atc-diag sha                         running release's commit
+#   atc-diag ps                          container state and health
+#   atc-diag logs [SERVICE] [--since D] [--grep TEXT]
+#                                        SERVICE: atc (default) caddy postgres backup migrate
+#                                        D: 15m, 2h, 1d (default 1h); at most 5000 lines
+#   atc-diag job UUID                    job, lease, attempts, last 200 events
+#   atc-diag queue                       live jobs (queued, leased, reconciling)
+#   atc-diag jobs [--state S] [--kind K] [--limit N]
+#                                        recent jobs, newest first (N <= 200)
+#   atc-diag runners                     runners, policy and reported inventory
+#   atc-diag pulls [--repo OWNER/NAME] [--limit N]
+#                                        each PR's last merge decision and reasons
+#                                        (pr_snapshots), newest first (N <= 200)
+#
+# Every argument is matched against a fixed pattern before use, so nothing a
+# caller passes reaches a shell or SQL unvalidated. SQL runs inside
+# BEGIN READ ONLY … ROLLBACK and never touches credential, session, token or
+# webhook-payload tables. Nothing here starts, stops, writes or deploys.
+set -euo pipefail
+umask 077
+
+# Overrides exist for the test suite only (as in release.sh); as root they are
+# ignored, so a widened sudo env_keep can never point this at another tree.
+if [[ $(id -u) -eq 0 ]]; then
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  root=/srv/atc
+else
+  root=${ATC_DEPLOY_ROOT:-/srv/atc}
+fi
+
+UUID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+MAX_LOG_LINES=5000
+
+die() {
+  echo "atc-diag: $*" >&2
+  exit 2
+}
+
+usage() {
+  sed -n '10,22p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+# The running release's tag, as RUNBOOK derives it: without it compose would
+# resolve `autop/atc:local` and report on an image that is not running.
+tag() { basename "$(readlink "$root/current")" | cut -c1-40; }
+
+dc() {
+  ATC_TAG=$(tag) ATC_ENV_FILE="$root/shared/.env" ATC_KEYS_DIR="$root/shared/keys" \
+    docker compose --project-name atc -f "$root/current/deploy/compose.yml" \
+    --env-file "$root/shared/.env" --profile prod "$@"
+}
+
+# One read-only statement on stdin; psql runs inside the postgres container
+# as the database owner, but the transaction itself refuses writes.
+sql() {
+  printf 'BEGIN READ ONLY;\n%s\nROLLBACK;\n' "$1" |
+    dc exec -T postgres sh -c \
+      'psql -X -q -A -t -v ON_ERROR_STOP=1 -P pager=off -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+}
+
+cmd_logs() {
+  local service=atc since=1h grep_for=""
+  if [[ $# -gt 0 && $1 != --* ]]; then
+    service=$1
+    shift
+  fi
+  [[ $service =~ ^(atc|caddy|postgres|backup|migrate)$ ]] || die "logs: unknown service"
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --since)
+        [[ ${2:-} =~ ^[0-9]{1,4}[smhd]$ ]] || die "logs: --since takes 15m, 2h, 1d"
+        since=$2
+        shift 2
+        ;;
+      --grep)
+        [[ ${2:-} =~ ^[A-Za-z0-9._:/@-]{1,100}$ ]] || die "logs: --grep takes [A-Za-z0-9._:/@-], at most 100"
+        grep_for=$2
+        shift 2
+        ;;
+      *) die "logs: unknown option" ;;
+    esac
+  done
+  if [[ -n $grep_for ]]; then
+    dc logs --no-color --since "$since" "$service" | grep -F -- "$grep_for" | tail -n "$MAX_LOG_LINES" || true
+  else
+    dc logs --no-color --since "$since" --tail "$MAX_LOG_LINES" "$service"
+  fi
+}
+
+cmd_job() {
+  [[ $# -eq 1 && $1 =~ $UUID ]] || die "job: takes one job UUID"
+  local id=$1
+  sql "SELECT jsonb_pretty(jsonb_build_object(
+  'job', (SELECT to_jsonb(j) FROM jobs j WHERE j.id = '$id'),
+  'lease', (SELECT to_jsonb(l) FROM leases l WHERE l.job_id = '$id'),
+  'attempts', (SELECT COALESCE(jsonb_agg(to_jsonb(a) - 'claim_request_id' ORDER BY a.ordinal), '[]')
+               FROM attempts a WHERE a.job_id = '$id'),
+  'events', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                 'at', e.occurred_at, 'attempt', e.attempt_id, 'seq', e.sequence,
+                 'kind', e.kind, 'detail', e.detail) ORDER BY e.id), '[]')
+             FROM (SELECT ev.* FROM job_events ev JOIN attempts a ON a.id = ev.attempt_id
+                   WHERE a.job_id = '$id' ORDER BY ev.id DESC LIMIT 200) e)
+));"
+}
+
+cmd_queue() {
+  [[ $# -eq 0 ]] || die "queue: takes no arguments"
+  sql "SELECT jsonb_pretty(COALESCE(jsonb_agg(q ORDER BY q->>'created_at'), '[]')) FROM (
+  SELECT jsonb_build_object(
+    'id', j.id, 'workspace', j.workspace_id, 'kind', j.kind, 'target', j.target,
+    'priority', j.priority, 'state', j.state, 'bound_runner', j.packet->>'runner_id',
+    'min_protocol', j.packet->>'min_protocol', 'created_at', j.created_at,
+    'updated_at', j.updated_at, 'lease_runner', l.runner_id, 'lease_epoch', l.epoch,
+    'lease_expires', l.expires_at, 'heartbeat_at', l.heartbeat_at) AS q
+  FROM jobs j LEFT JOIN leases l ON l.job_id = j.id
+  WHERE j.state IN ('queued', 'leased', 'reconciling')
+  ORDER BY j.created_at LIMIT 500) s;"
+}
+
+cmd_jobs() {
+  local state="" kind="" limit=50 where="TRUE"
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --state)
+        [[ ${2:-} =~ ^[a-z_]{1,40}$ ]] || die "jobs: --state takes [a-z_]"
+        state=$2
+        shift 2
+        ;;
+      --kind)
+        [[ ${2:-} =~ ^[a-z_]{1,40}$ ]] || die "jobs: --kind takes [a-z_]"
+        kind=$2
+        shift 2
+        ;;
+      --limit)
+        [[ ${2:-} =~ ^[0-9]{1,3}$ && $2 -ge 1 && $2 -le 200 ]] || die "jobs: --limit takes 1..200"
+        limit=$2
+        shift 2
+        ;;
+      *) die "jobs: unknown option" ;;
+    esac
+  done
+  [[ -n $state ]] && where="$where AND j.state = '$state'"
+  [[ -n $kind ]] && where="$where AND j.kind = '$kind'"
+  sql "SELECT jsonb_pretty(COALESCE(jsonb_agg(r ORDER BY r->>'updated_at' DESC), '[]')) FROM (
+  SELECT jsonb_build_object(
+    'id', j.id, 'workspace', j.workspace_id, 'kind', j.kind, 'target', j.target,
+    'priority', j.priority, 'state', j.state, 'note', j.note,
+    'bound_runner', j.packet->>'runner_id', 'created_at', j.created_at,
+    'updated_at', j.updated_at, 'finished_at', j.finished_at) AS r
+  FROM jobs j WHERE $where ORDER BY j.updated_at DESC LIMIT $limit) s;"
+}
+
+cmd_runners() {
+  [[ $# -eq 0 ]] || die "runners: takes no arguments"
+  sql "SELECT jsonb_pretty(COALESCE(jsonb_agg(r ORDER BY r->>'name'), '[]')) FROM (
+  SELECT jsonb_build_object(
+    'id', r.id, 'workspace', r.workspace_id, 'name', r.name, 'status', r.status,
+    'protocol', r.protocol, 'build', r.build_tag, 'os', r.os, 'arch', r.arch,
+    'max_concurrent_jobs', r.max_concurrent_jobs, 'drain_requested', r.drain_requested,
+    'registered_at', r.registered_at, 'revoked_at', r.revoked_at,
+    'last_seen_at', r.last_seen_at, 'policy', r.policy,
+    'inventory', c.inventory, 'inventory_at', c.updated_at) AS r
+  FROM runners r LEFT JOIN runner_capabilities c ON c.runner_id = r.id) s;"
+}
+
+# The merge pass's record per PR (targetmerge._record): why an approved,
+# green PR is still waiting is otherwise invisible outside the console.
+cmd_pulls() {
+  local repo="" limit=50 where="TRUE"
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --repo)
+        [[ ${2:-} =~ ^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ ]] || die "pulls: --repo takes OWNER/NAME"
+        repo=$2
+        shift 2
+        ;;
+      --limit)
+        [[ ${2:-} =~ ^[0-9]{1,3}$ && $2 -ge 1 && $2 -le 200 ]] || die "pulls: --limit takes 1..200"
+        limit=$2
+        shift 2
+        ;;
+      *) die "pulls: unknown option" ;;
+    esac
+  done
+  [[ -n $repo ]] && where="$where AND lower(g.full_name) = lower('$repo')"
+  sql "SELECT jsonb_pretty(COALESCE(jsonb_agg(r ORDER BY r->>'captured_at' DESC), '[]')) FROM (
+  SELECT jsonb_build_object(
+    'workspace', s.workspace_id, 'repo', g.full_name, 'pr', s.pr_number,
+    'title', s.payload->>'title', 'head', s.payload->>'head', 'base', s.payload->>'base',
+    'decision', s.payload->>'decision', 'reasons', s.payload->'reasons',
+    'captured_at', s.captured_at) AS r
+  FROM pr_snapshots s JOIN github_repos g ON g.id = s.repo_id
+  WHERE $where ORDER BY s.captured_at DESC LIMIT $limit) q;"
+}
+
+[[ $# -ge 1 ]] || usage
+verb=$1
+shift
+case $verb in
+  sha)
+    [[ $# -eq 0 ]] || die "sha: takes no arguments"
+    tag
+    ;;
+  ps)
+    [[ $# -eq 0 ]] || die "ps: takes no arguments"
+    dc ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Status}}\t{{.Image}}'
+    ;;
+  logs) cmd_logs "$@" ;;
+  job) cmd_job "$@" ;;
+  queue) cmd_queue "$@" ;;
+  jobs) cmd_jobs "$@" ;;
+  runners) cmd_runners "$@" ;;
+  pulls) cmd_pulls "$@" ;;
+  -h | --help | help) usage ;;
+  *) die "unknown verb (sha, ps, logs, job, queue, jobs, runners, pulls)" ;;
+esac
