@@ -777,12 +777,10 @@ class FakeGitHub(
     ) -> httpx.Response:
         """Issues and file contents, readable only with a token of an
         installation on the repo's own account."""
-        inst = self._installation_for(bearer)
         parts = path.split("/")
         repo = f"{parts[2]}/{parts[3]}"
         if (
-            inst is not None
-            and repo == "autop-dev/skills"
+            repo == "autop-dev/skills"
             and len(parts) >= 6
             and parts[4] == "contents"
             and url.params.get("ref") == SCAFFOLD_REF

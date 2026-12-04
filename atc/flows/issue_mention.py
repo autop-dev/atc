@@ -276,7 +276,9 @@ def _build_job(
     r = Reads(svc, project, repo_id)
     config = projectconfig.for_project(project)
     route = routing.flow_route(config, "implement")
-    found = queries.issue(svc.apps, svc.github, r.installation_id, r.repo, number)
+    found = queries.issue(
+        svc.apps, svc.github, r.installation_id, r.repo, number, token=r.token
+    )
     if not isinstance(found, dict):
         raise Rejected(f"issue #{number} is unreadable")
     if "pull_request" in found:
@@ -361,7 +363,7 @@ def _build_job(
         },
         "min_protocol": protocol.ISSUE_MENTION,
     }
-    read_repos.add(packet, svc, project, config, r.repo, None, token)
+    read_repos.add(packet, svc, project, config, r.repo, None, r.token_for_repo)
     return JobRecord(
         id=str(uuid.uuid4()),
         idempotency_key=job_key(repo_id, number, comment_id),

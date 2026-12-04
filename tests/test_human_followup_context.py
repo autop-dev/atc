@@ -8,6 +8,7 @@ or refuses with one bounded note. Reads only: the fake answers GET alone.
 from __future__ import annotations
 
 import types
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
@@ -28,7 +29,8 @@ SPEC_MD = "# Spec\n\nAfter release, an operator must tag v2.\n"
 
 
 class _App:
-    def installation_token(self, installation_id: int) -> Any:
+    def installation_token(self, installation_id: int, *, repository_ids) -> Any:
+        assert len(repository_ids) == 1
         return types.SimpleNamespace(token="inst-token")
 
 
@@ -121,7 +123,19 @@ def _world(body: str = f"Ship it.\n\n{SPEC_LINE}\n") -> Fake:
 
 
 def _build(fake: Fake, releases: list[dict]) -> tuple[dict | None, str]:
+    repos = {
+        name: index
+        for index, name in enumerate(
+            ("acme/app", "acme/atc", "acme/runner", "acme/web"), 8403
+        )
+    } | {"acme/control": 8402}
+    conn = types.SimpleNamespace(
+        execute=lambda _sql, params: types.SimpleNamespace(
+            fetchone=lambda: {"id": repos[params[1]]} if params[1] in repos else None
+        )
+    )
     svc = types.SimpleNamespace(
+        database=lambda: types.SimpleNamespace(transaction=lambda: nullcontext(conn)),
         apps={"atc": _App()},
         github=GitHubClient(transport=httpx.MockTransport(fake.handler)),
     )

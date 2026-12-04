@@ -84,7 +84,12 @@ def build_job(
 
     reads = Reads(svc, project, repo_id)
     found = queries.issue(
-        svc.apps, svc.github, reads.installation_id, reads.repo, issue
+        svc.apps,
+        svc.github,
+        reads.installation_id,
+        reads.repo,
+        issue,
+        token=reads.token,
     )
     if not isinstance(found, dict):
         raise Rejected(f"issue #{issue} is unreadable")

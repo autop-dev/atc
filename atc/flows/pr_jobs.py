@@ -115,7 +115,7 @@ def _job(
     implement.ship_spec(packet, spec)
     if base is not None:
         read_repos.add(
-            packet, reads.svc, project, config, reads.repo, base, reads.token
+            packet, reads.svc, project, config, reads.repo, base, reads.token_for_repo
         )
     return JobRecord(
         id=str(uuid.uuid4()),
@@ -647,7 +647,12 @@ def build_issue_comment_job(
 ) -> JobRecord:
     reads = Reads(svc, project, repo_id)
     found = queries.issue(
-        svc.apps, svc.github, reads.installation_id, reads.repo, issue
+        svc.apps,
+        svc.github,
+        reads.installation_id,
+        reads.repo,
+        issue,
+        token=reads.token,
     )
     if not isinstance(found, dict):
         raise Rejected(f"issue #{issue} is unreadable")

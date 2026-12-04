@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from atc import projectconfig, protocol, routing
@@ -103,7 +103,9 @@ def release_repo(svc: Services, project: Project, name: str) -> int:
     return int(row["id"])
 
 
-def branch_repos(svc: Services, project: Project, token: str, branch: str) -> list[str]:
+def branch_repos(
+    svc: Services, project: Project, token: str | Callable[[str], str], branch: str
+) -> list[str]:
     """Every project repository (the control repo included) where `branch`
     exists — the shared integration-branch name's evidence of the release
     set. A failed read other than 404 raises (callers defer, fail closed)."""
@@ -115,7 +117,7 @@ def branch_repos(svc: Services, project: Project, token: str, branch: str) -> li
                 "GET",
                 f"/repos/{name}/branches/{branch}",
                 what="GET /repos/{repo}/branches/{branch}",
-                bearer=token,
+                bearer=token(name) if callable(token) else token,
             )
         except GitHubError as exc:
             if exc.status != 404:
@@ -191,7 +193,12 @@ def open_blocker_labels(reads: Reads, body: str, number: int) -> list[tuple[str,
     for ref in dict.fromkeys([*parse_blockers(body, reads.repo), *native_refs]):
         repo, _, num = ref.partition("#")
         found = queries.issue(
-            reads.svc.apps, reads.svc.github, reads.installation_id, repo, int(num)
+            reads.svc.apps,
+            reads.svc.github,
+            reads.installation_id,
+            repo,
+            int(num),
+            token=reads.token_for_repo(repo),
         )
         if not isinstance(found, dict) or found.get("state") != "closed":
             task = (
@@ -254,7 +261,12 @@ def build_epic_finalize_job(
     if cross:
         release_repo(svc, project, reads.repo)
     epic = queries.issue(
-        svc.apps, svc.github, epic_reads.installation_id, epic_reads.repo, issue
+        svc.apps,
+        svc.github,
+        epic_reads.installation_id,
+        epic_reads.repo,
+        issue,
+        token=epic_reads.token,
     )
     if not isinstance(epic, dict):
         raise Rejected("epic body unreadable — finalize deferred")
@@ -279,7 +291,7 @@ def build_epic_finalize_job(
         listed = rules.integration_repos(body, rules._owner(reads.repo)) or []
         others = [n for n in listed if n.lower() != reads.repo.lower()] or [
             n
-            for n in branch_repos(svc, project, reads.token, branch)
+            for n in branch_repos(svc, project, reads.token_for_repo, branch)
             if n.lower() != reads.repo.lower()
         ]
         if others:
@@ -349,7 +361,9 @@ def build_epic_finalize_job(
             min_protocol=protocol.CROSS_REPO_EPIC,
         )
         key = f"epic_finalize:{repo_id}<{epic_repo_id}#{issue}"
-    read_repos.add(packet, svc, project, config, reads.repo, branch, reads.token)
+    read_repos.add(
+        packet, svc, project, config, reads.repo, branch, reads.token_for_repo
+    )
     return JobRecord(
         id=str(uuid.uuid4()),
         idempotency_key=key,

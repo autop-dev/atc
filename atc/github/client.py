@@ -152,7 +152,7 @@ class GitHubClient:
         url: str,
         *,
         what: str,
-        bearer: str,
+        bearer: str | None,
         cap: int,
         params: Mapping[str, Any] | None = None,
         accept: str = "application/vnd.github+json",
@@ -164,8 +164,9 @@ class GitHubClient:
         headers = {
             "Accept": accept,
             "Accept-Encoding": "identity",
-            "Authorization": f"Bearer {bearer}",
         }
+        if bearer is not None:
+            headers["Authorization"] = f"Bearer {bearer}"
         body = bytearray()
         full = f"{self.api_url}{url}"
         _refuse_dot_segments(full, what)
