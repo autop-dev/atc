@@ -7,9 +7,10 @@ GitHub merge the base into the head, as Autop Coder, before it merges."""
 
 import pytest
 
-from atc.flows import targetmerge
+from atc.flows import review_rounds, targetmerge
 from atc.github import pulls
 from atc.github.client import GitHubError
+from atc.store import counters
 from tests.conftest import requires_db
 from tests.test_epic_routing import family, merge_context  # noqa: F401
 from tests.test_targetmerge_orphans import approve, ctx, reasons, rollup  # noqa: F401
@@ -51,6 +52,14 @@ def test_a_head_behind_its_base_is_updated_as_coder_not_merged(ready, ctx):  # n
     assert update["app"] == "coder"
     assert update["body"] == {"expected_head_sha": SHA}
     assert reasons(ready) == ["behind", "branch-updated"]
+    with ready.api.db.transaction() as conn:
+        evidence = counters.evidence(
+            conn,
+            ready.workspace_id,
+            ready.project,
+            review_rounds.base_update_key("acme/app", PR),
+        )
+    assert evidence == {"before": SHA, "base_ref": "main", "base_sha": "0" * 40}
 
 
 def test_an_unknown_base_comparison_never_merges(ready, ctx, monkeypatch):  # noqa: F811

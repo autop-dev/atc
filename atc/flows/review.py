@@ -33,6 +33,7 @@ from atc.flows import (
     implement,
     implementation_hold,
     read_repos,
+    review_rounds,
     rubric,
 )
 from atc.flows import review_context as rc
@@ -236,6 +237,7 @@ def build_pr_review_job(
     priority: str = "P1",
     arbitration_head: str = "",
     terminal_rearm: bool = False,
+    round_cap_previous_head: str = "",
 ) -> JobRecord:
     reads = Reads(svc, project, repo_id)
     config = projectconfig.for_project(project)
@@ -282,7 +284,25 @@ def build_pr_review_job(
         # that labels needs-human is a phase-4 intake action.
         count = rc.reviewer_review_count(reviews, reads.bots["reviewer"])
         cap = config.limits["reviewer_rounds"]
-        if count >= cap:
+        exception = None
+        if count >= cap and round_cap_previous_head:
+            exception = review_rounds.cap_exception(
+                database=svc.database(),
+                github=gh,
+                token=token,
+                workspace_id=project.workspace_id,
+                project_id=project.id,
+                repo=reads.repo,
+                number=number,
+                reviews=reviews,
+                reviewer_bot=reads.bots["reviewer"],
+                count=count,
+                cap=cap,
+                previous_head=round_cap_previous_head,
+                current_head=sha,
+                pull=pull,
+            )
+        if count >= cap and exception is None:
             raise Rejected(
                 f"review rounds exhausted ({count} of {cap}) — "
                 "needs a human; ask for a forced re-review"

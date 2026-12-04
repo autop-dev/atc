@@ -114,6 +114,7 @@ def build(svc: Services, project, spec: Mapping[str, Any]) -> JobRecord:
             priority=priority,
             arbitration_head=str(spec.get("arbitration_head") or ""),
             terminal_rearm=bool(spec.get("terminal_rearm")),
+            round_cap_previous_head=str(spec.get("round_cap_previous_head") or ""),
         )
     if kind == "pre_review":
         return review.build_pre_review_job(

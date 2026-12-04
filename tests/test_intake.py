@@ -16,7 +16,8 @@ from psycopg.types.json import Jsonb
 
 from atc import actions
 from atc.api import runner_v1
-from atc.flows import epic_findings
+from atc.flows import epic_findings, review_rounds
+from atc.flows import review_context as rc
 from atc.store import counters
 from tests.conftest import requires_db
 from tests.test_sweep import run_sweep
@@ -1515,6 +1516,129 @@ def test_the_review_round_cap_hands_off_until_a_new_head(world, api):
     fake.pulls[("acme/app", 12)]["labels"] = [{"name": "autop"}]
     send(api, "pull_request", {"action": "reopened", "pull_request": _pr(sha=MOVED)})
     assert len(jobs(api, "pr_review")) == 2
+
+
+def _autop_review(review_id, state, commit, submitted_at):
+    return {
+        "id": review_id,
+        "state": state,
+        "body": "changes" if state == "CHANGES_REQUESTED" else "",
+        "commit_id": commit,
+        "submitted_at": submitted_at,
+        "user": {"login": "autop-reviewer[bot]"},
+    }
+
+
+def test_the_last_rounds_fix_gets_one_bounded_verification(world, api):
+    """The cap admits the answer to round two, but not an answer to round three."""
+    previous, verified, moved_again = "b" * 40, MOVED, "f" * 40
+    fake = api.fake
+    fake.add_pull("acme/app", 12, sha=verified)
+    fake.reviews[("acme/app", 12)] = [
+        _autop_review(1, "CHANGES_REQUESTED", SHA, "2026-01-01T00:00:00Z"),
+        _autop_review(2, "CHANGES_REQUESTED", previous, "2026-01-02T00:00:00Z"),
+    ]
+    merge_base = "9" * 40
+    fake.reviews[("acme/app", 12)][-1]["body"] = rc.with_review_continuity(
+        "changes",
+        rc.ReviewContinuity("main", merge_base),
+        reviewed_commit=previous,
+    )
+    fake.compares[("acme/app", "0" * 40, verified)] = {
+        "merge_base_commit": {"sha": merge_base}
+    }
+    fake.compares[("acme/app", previous, verified)] = {
+        "status": "ahead",
+        "files": [{"filename": "fixed.py"}],
+    }
+
+    send(
+        api,
+        "pull_request",
+        {
+            "action": "synchronize",
+            "before": previous,
+            "after": verified,
+            "sender": {"login": "autop-coder[bot]"},
+            "pull_request": _pr(sha=verified),
+        },
+    )
+    (verification,) = jobs(api)
+    assert (verification["state"], verification["packet"]["pr"]["head_sha"]) == (
+        "queued",
+        verified,
+    )
+    assert verification["packet"]["incremental"] == {
+        "start": previous,
+        "files": ["fixed.py"],
+    }
+
+    fake.reviews[("acme/app", 12)].append(
+        _autop_review(3, "CHANGES_REQUESTED", verified, "2026-01-03T00:00:00Z")
+    )
+    fake.pulls[("acme/app", 12)]["head"]["sha"] = moved_again
+    send(
+        api,
+        "pull_request",
+        {
+            "action": "synchronize",
+            "before": verified,
+            "after": moved_again,
+            "sender": {"login": "autop-coder[bot]"},
+            "pull_request": _pr(sha=moved_again),
+        },
+    )
+    assert [(job["state"], job["packet"]["pr"]["head_sha"]) for job in jobs(api)] == [
+        ("queued", verified),
+        ("needs_human", moved_again),
+    ]
+
+
+@pytest.mark.parametrize("plane_owned", [True, False])
+def test_only_a_plane_owned_clean_base_merge_passes_the_spent_cap(api, plane_owned):
+    previous, merged, base_sha = "b" * 40, MOVED, "0" * 40
+    world = World(api)
+    fake = api.fake
+    fake.add_pull("acme/app", 12, sha=merged, base_sha=base_sha)
+    fake.reviews[("acme/app", 12)] = [
+        _autop_review(1, "CHANGES_REQUESTED", SHA, "2026-01-01T00:00:00Z"),
+        _autop_review(2, "CHANGES_REQUESTED", previous, "2026-01-02T00:00:00Z"),
+        _autop_review(3, "APPROVED", previous, "2026-01-03T00:00:00Z"),
+    ]
+    # A merge commit's shape alone is not authority: conflict_fix can produce
+    # the same two-parent shape after agent conflict resolution.
+    fake.commits[("acme/app", merged)] = {
+        "sha": merged,
+        "parents": [{"sha": previous}, {"sha": base_sha}],
+    }
+    if plane_owned:
+        review_rounds.record_base_update(
+            api.db,
+            world.workspace_id,
+            world.project,
+            "acme/app",
+            12,
+            before=previous,
+            base_ref="main",
+            base_sha=base_sha,
+        )
+
+    send(
+        api,
+        "pull_request",
+        {
+            "action": "synchronize",
+            "before": previous,
+            "after": merged,
+            "sender": {"login": "autop-coder[bot]"},
+            "pull_request": _pr(sha=merged),
+        },
+    )
+
+    (job,) = jobs(api, "pr_review")
+    assert job["state"] == ("queued" if plane_owned else "needs_human")
+    labels = {label["name"] for label in fake.pulls[("acme/app", 12)]["labels"]}
+    assert ("needs-human" in labels) is (not plane_owned)
 
 
 def test_a_wrong_base_pr_gets_the_policy_hold(api):
