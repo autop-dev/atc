@@ -1389,6 +1389,10 @@ def execute(svc: Services, action: store.Action) -> str:
         store.finish(db, action, "failed", error=f"unknown action kind {action.kind!r}")
         return "failed"
     try:
+        if action.kind == "status" and (sha := str(action.payload.get("sha") or "")):
+            oid = review_context.commit_oid(sha)
+            if not oid or oid != sha:
+                raise _Skip("status sha is not a commit id")
         ctx = _Context(svc, action)
         result = _reconcile_comment_once(ctx, action)
         if result is None:

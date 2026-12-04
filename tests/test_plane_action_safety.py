@@ -43,14 +43,17 @@ def test_status_action_with_non_oid_sha_is_skipped_without_request(api):
                         "state": "success",
                         "description": "done",
                         "sha": "refs/heads/main",
+                        "hold_issue": 7,
                     },
                 )
             ],
         )
     before = list(api.fake.requests)
+    minted = list(api.fake.minted)
     (action,) = outbox.claim_due(api.db)
     assert actions.execute(api.app.state.services, action) == "skipped"
     assert api.fake.requests == before
+    assert api.fake.minted == minted
     with api.db.transaction() as conn:
         row = conn.execute(
             "SELECT last_error FROM plane_actions WHERE id = %s", (action.id,)
