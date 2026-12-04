@@ -14,7 +14,7 @@ superseded SHAs. Actions are pinned by SHA; only the deployment job can request 
 
 The identity is `<deploy-service-account>@<project-id>.iam.gserviceaccount.com`, federated
 through pool `atc-github`, provider `github`. The provider requires owner ID
-334151979, repository ID 1389029255, main, this workflow on main, and a push or
+334151979, repository ID 1482264322, main, this workflow on main, and a push or
 manual event. There are no service-account keys or GitHub deployment secrets.
 
 ## Configuration and secrets (C46)
