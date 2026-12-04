@@ -2,7 +2,7 @@
 # wheels for every dependency (psycopg[binary], uvicorn[standard]), so a build
 # stage would only add surface. Runs as an unprivileged user; the App private
 # keys and .env are mounted by Compose, never baked in.
-FROM python:3.13-slim
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -21,8 +21,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN useradd --create-home --uid 10001 atc
 WORKDIR /srv/atc
 
-COPY requirements.txt ./
-RUN pip install -r requirements.txt
+COPY requirements.lock ./
+RUN pip install --require-hashes --no-deps -r requirements.lock
 
 COPY atc ./atc
 COPY db ./db
