@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from atc.api.deps import PLATFORM_ADMIN_LOGIN
+from atc.api.deps import PLATFORM_ADMIN_GITHUB_USER_ID
 from atc.db import NotFound
 from atc.store import IdentityStore
 from atc.store.project_members import ProjectMemberStore
@@ -16,17 +16,18 @@ from tests.conftest import requires_db
 from tests.test_project_members_api import _admit, _base, _member_audits, _project
 
 pytestmark = requires_db
+ADMIN_LOGIN = "givip"
 
 
 def _world(api):
     """The platform admin admits carol; `other` admitted nobody."""
     for login, github_user_id in (
-        (PLATFORM_ADMIN_LOGIN, 7),
+        (ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID),
         ("other", 8),
         ("viewer", 9),
     ):
         api.fake.add_user(login, github_user_id)
-    admin = api.sign_in(PLATFORM_ADMIN_LOGIN, link_orgs=False)
+    admin = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     other = api.sign_in("other", link_orgs=False)
     viewer = api.sign_in("viewer", link_orgs=False)
     project = _project(api, other, 800, "other")

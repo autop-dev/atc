@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from atc.api.deps import PLATFORM_ADMIN_LOGIN
+from atc.api.deps import PLATFORM_ADMIN_GITHUB_USER_ID
 from atc.store import IdentityStore
 from atc.store.admissions import AdmissionStore
 from atc.store.project_members import ProjectMemberStore
@@ -15,6 +15,7 @@ from tests.conftest import requires_db
 from tests.harness import CONSOLE
 
 pytestmark = requires_db
+ADMIN_LOGIN = "givip"
 
 
 def _project(api, session, account_id: int, login: str):
@@ -52,12 +53,12 @@ def _member_audits(api):
 
 def test_members_and_candidates_listing(api):
     for login, github_user_id in (
-        (PLATFORM_ADMIN_LOGIN, 7),
+        (ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID),
         ("other", 8),
         ("viewer", 9),
     ):
         api.fake.add_user(login, github_user_id)
-    owner = api.sign_in(PLATFORM_ADMIN_LOGIN, link_orgs=False)
+    owner = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     other = api.sign_in("other", link_orgs=False)
     viewer = api.sign_in("viewer", link_orgs=False)
     project = _project(api, owner, 700, "acme")
@@ -70,7 +71,7 @@ def test_members_and_candidates_listing(api):
     assert WorkspaceAccessStore(api.db).grant_viewer(
         owner.workspace_id,
         viewer.me["tenant"]["id"],
-        owner_github_user_id=7,
+        owner_github_user_id=PLATFORM_ADMIN_GITHUB_USER_ID,
         operator="acceptance-test",
         reason="read only",
     )
@@ -118,12 +119,12 @@ def test_members_and_candidates_listing(api):
 
 def test_add_member_created_unchanged_and_refusals(api):
     for login, github_user_id in (
-        (PLATFORM_ADMIN_LOGIN, 7),
+        (ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID),
         ("viewer", 9),
         ("stranger", 10),
     ):
         api.fake.add_user(login, github_user_id)
-    owner = api.sign_in(PLATFORM_ADMIN_LOGIN, link_orgs=False)
+    owner = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     viewer = api.sign_in("viewer", link_orgs=False)
     api.sign_in("stranger", link_orgs=False)
     project = _project(api, owner, 700, "acme")
@@ -132,7 +133,7 @@ def test_add_member_created_unchanged_and_refusals(api):
     assert WorkspaceAccessStore(api.db).grant_viewer(
         owner.workspace_id,
         viewer.me["tenant"]["id"],
-        owner_github_user_id=7,
+        owner_github_user_id=PLATFORM_ADMIN_GITHUB_USER_ID,
         operator="acceptance-test",
         reason="read only",
     )
@@ -160,7 +161,11 @@ def test_add_member_created_unchanged_and_refusals(api):
     for github_user_id, status, detail in (
         (10, 404, "not found"),
         (9, 409, "remove Viewer access first"),
-        (7, 409, "the workspace owner is always a member"),
+        (
+            PLATFORM_ADMIN_GITHUB_USER_ID,
+            409,
+            "the workspace owner is always a member",
+        ),
     ):
         refused = owner.post(path, json={"github_user_id": github_user_id})
         assert refused.status_code == status
@@ -171,8 +176,8 @@ def test_add_member_created_unchanged_and_refusals(api):
 
 
 def test_remove_member_idempotent_and_access_ends(api):
-    api.fake.add_user(PLATFORM_ADMIN_LOGIN, 7)
-    owner = api.sign_in(PLATFORM_ADMIN_LOGIN, link_orgs=False)
+    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    owner = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     project = _project(api, owner, 700, "acme")
     dave = _admit(api, owner, "dave", 72)
     members = ProjectMemberStore(api.db, owner.workspace_id)
@@ -207,8 +212,8 @@ def test_remove_member_idempotent_and_access_ends(api):
 
 
 def test_members_routes_guards_and_snapshot(api):
-    api.fake.add_user(PLATFORM_ADMIN_LOGIN, 7)
-    owner = api.sign_in(PLATFORM_ADMIN_LOGIN, link_orgs=False)
+    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    owner = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     project = _project(api, owner, 700, "acme")
     dave = _admit(api, owner, "dave", 72)
     path = _base(owner.workspace_id, project.id)

@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from atc import projectconfig, routing, scheduler
 from atc.api.deps import Ctx, Scope, authenticated, is_platform_admin, workspace_scope
-from atc.auth.sessions import session_cookie_name
+from atc.auth.sessions import delete_cookie_kwargs, session_cookie_name
 from atc.db import Rejected
 from atc.flows import audit, pending_queue, prepare
 from atc.github import queries, repos
@@ -179,7 +179,8 @@ def delete_me(body: DeleteTenant, ctx: Ctx = Depends(authenticated)) -> Response
 def logout(ctx: Ctx = Depends(authenticated)) -> Response:
     ctx.svc.identity.revoke_session(ctx.session_hash)
     response = Response(status_code=204)
-    response.delete_cookie(session_cookie_name(ctx.svc.settings), path="/")
+    kwargs = delete_cookie_kwargs(ctx.svc.settings)
+    response.delete_cookie(session_cookie_name(ctx.svc.settings), **kwargs)
     return response
 
 
