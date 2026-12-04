@@ -586,12 +586,13 @@ def file(ctx: Any, a: store.Action) -> dict[str, Any]:
         _fence(ctx, a)
         issues.add_labels(gh, token, ctx.repo, int(number), missing)
 
+    link_token = ctx.token_for_repos(epic_repo, ctx.repo)
     _fence(ctx, a)
-    refs.add_sub_issue(gh, epic_token, epic_repo, epic_number, child_id)
+    refs.add_sub_issue(gh, link_token, epic_repo, epic_number, child_id)
     blockers = issues.blocked_by(gh, epic_token, epic_repo, epic_number)
     if not any(int(item.get("id") or 0) == child_id for item in blockers):
         _fence(ctx, a)
-        issues.add_blocked_by(gh, epic_token, epic_repo, epic_number, child_id)
+        issues.add_blocked_by(gh, link_token, epic_repo, epic_number, child_id)
     try:
         _blocked_line(ctx, a, epic_repo, int(number))
         _card(ctx, a, int(number), priority)

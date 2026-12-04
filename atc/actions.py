@@ -297,18 +297,28 @@ class _Context:
         Callers retain their project/write guards. Dependency reads may also
         name other installed repositories in this organisation.
         """
+        return self.token_for_repos(repo)
+
+    def token_for_repos(self, repo: str, *related: str) -> str:
+        """Scope a relationship to its repositories, validating all before minting.
+
+        Callers retain their project/write guards, as for single-repo tokens.
+        """
+        repository_ids = set()
         with self.svc.database().transaction() as conn:
-            row = conn.execute(
-                "SELECT id FROM github_repos "
-                "WHERE lower(full_name) = lower(%s) AND account_id = %s",
-                (repo, self.account_id),
-            ).fetchone()
-        if row is None:
-            raise GitHubRefused("repository outside the action's organisation")
+            for name in (repo, *related):
+                row = conn.execute(
+                    "SELECT id FROM github_repos "
+                    "WHERE lower(full_name) = lower(%s) AND account_id = %s",
+                    (name, self.account_id),
+                ).fetchone()
+                if row is None:
+                    raise GitHubRefused("repository outside the action's organisation")
+                repository_ids.add(int(row["id"]))
         return (
             self.svc.apps["atc"]
             .installation_token(
-                self.installation.installation_id, repository_ids=[int(row["id"])]
+                self.installation.installation_id, repository_ids=sorted(repository_ids)
             )
             .token
         )

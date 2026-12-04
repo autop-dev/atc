@@ -11,7 +11,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from atc import actions, authoring_actions, human_followup_task, orphans
+from atc import (
+    actions,
+    authoring_actions,
+    epic_finding_task,
+    human_followup_task,
+    orphans,
+)
 from atc.flows import (
     declared_gates,
     epic_routing,
@@ -19,7 +25,7 @@ from atc.flows import (
     implementation_hold,
     targetmerge,
 )
-from atc.github import issues
+from atc.github import issues, refs
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient, GitHubError, GitHubRefused
 from atc.store import actions as outbox
@@ -119,7 +125,7 @@ def test_merge_execution_keeps_every_token_mint_repository_scoped(
     assert w.fake.writes == []
 
 
-def test_authoring_links_use_parent_and_blocker_repository_tokens(scoped, monkeypatch):
+def test_authoring_links_use_both_relationship_repositories(scoped, monkeypatch):
     w = scoped
     a = replace(
         w.action,
@@ -135,7 +141,7 @@ def test_authoring_links_use_parent_and_blocker_repository_tokens(scoped, monkey
             "links": authoring_actions._links(ctx, a, session, ctx.repo, 7)
         },
     )
-    # This fake would reject the original child-repository token at the parent.
+    # Single-repo reads still cannot access a different repository.
     with pytest.raises(GitHubError):
         issues.issue(w.ctx.svc.github, w.ctx.token, "acme/control", 1)
     assert actions.execute(w.ctx.svc, a) == "done"
@@ -144,11 +150,83 @@ def test_authoring_links_use_parent_and_blocker_repository_tokens(scoped, monkey
     assert {tuple(m["repository_ids"]) for m in w.fake.minted} == {
         (APP["id"],),
         (CONTROL["id"],),
+        tuple(sorted((APP["id"], CONTROL["id"]))),
     }
     assert [(w["what"], w["repo"]) for w in w.fake.writes] == [
         ("sub_issue", "acme/control"),
         ("blocked_by", "acme/app"),
     ]
+
+
+@pytest.mark.parametrize("mutation", [refs.add_sub_issue, issues.add_blocked_by])
+@pytest.mark.parametrize("scope", ["acme/app", "acme/control"])
+def test_relationship_mutations_require_access_to_both_issues(scoped, mutation, scope):
+    w = scoped
+    token = w.ctx.token_for_repo(scope)
+    with pytest.raises(GitHubError) as exc:
+        mutation(w.ctx.svc.github, token, "acme/control", 1, 9007)
+    assert exc.value.status == 404
+    assert w.fake.writes == []
+    assert not w.fake.subs.get(("acme/control", 1))
+    assert not w.fake.dependencies.get(("acme/control", 1))
+
+
+@pytest.mark.parametrize("mutation", [refs.add_sub_issue, issues.add_blocked_by])
+def test_relationship_within_one_repository_uses_one_repository_scope(scoped, mutation):
+    w = scoped
+    token = w.ctx.token_for_repos("acme/control", "ACME/CONTROL")
+    mutation(w.ctx.svc.github, token, "acme/control", 1, 9008)
+    assert len(w.fake.writes) == 1
+    assert w.fake.minted == [
+        {"installation_id": 8810, "repository_ids": [CONTROL["id"]]}
+    ]
+
+
+@pytest.mark.parametrize("repo", ["other/private", "acme/unknown"])
+@pytest.mark.parametrize("foreign_first", [False, True])
+def test_relationship_scope_validates_every_repository_before_minting(
+    scoped, repo, foreign_first
+):
+    repositories = (repo, "acme/app") if foreign_first else ("acme/app", repo)
+    with pytest.raises(GitHubRefused):
+        scoped.ctx.token_for_repos(*repositories)
+    assert scoped.fake.minted == []
+    assert scoped.fake.requests == []
+
+
+def test_epic_finding_links_use_both_repositories(scoped, monkeypatch):
+    w = scoped
+    task = epic_finding_task
+    a = w.ctx.action = replace(
+        w.action,
+        kind=task.ACTION,
+        payload={"epic": "acme/control#1", "fingerprint": "0123456789abcdef"},
+        result={"issue": 7, "node_id": "I_7"},
+    )
+    w.fake.issues["acme/app", 7]["labels"] = [
+        {"name": name} for name in ("autop", "bug", "P1")
+    ]
+    # Use an already-filed issue; only persistence and unrelated board/body
+    # steps are stubbed. The handler performs both real relationship requests.
+    monkeypatch.setattr(task, "_scope", lambda *_: ("acme/control", 1))
+    monkeypatch.setattr(task, "_blocked_line", Mock())
+    monkeypatch.setattr(task, "_card", Mock())
+    monkeypatch.setattr(outbox, "hold_claim", lambda *_: True)
+    monkeypatch.setattr(outbox, "complete", lambda *_: True)
+    monkeypatch.setattr(task.epic_findings, "record_filed", Mock())
+
+    assert task.file(w.ctx, a)["issue"] == 7
+    assert w.fake.subs["acme/control", 1] == [{"id": 9007}]
+    assert w.fake.dependencies["acme/control", 1] == [{"id": 9007}]
+    assert {tuple(m["repository_ids"]) for m in w.fake.minted} == {
+        (APP["id"],),
+        (CONTROL["id"],),
+        tuple(sorted((APP["id"], CONTROL["id"]))),
+    }
+    # A retry reconciles the existing links without another mutation.
+    before = list(w.fake.writes)
+    assert task.file(w.ctx, a)["issue"] == 7
+    assert w.fake.writes == before
 
 
 @pytest.mark.parametrize("state", ["open", "closed", "unreadable"])

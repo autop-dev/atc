@@ -361,10 +361,9 @@ def _links(ctx, a: store.Action, session: Session, repo: str, number: int) -> li
     if p.get("parent") is not None:
         parent_repo, parent = _issue_of(session, int(p["parent"]))
         child_id = _id(child, _ISSUE)
+        link_token = ctx.token_for_repos(parent_repo, repo)
         _fence(ctx, a)
-        refs.add_sub_issue(
-            gh, ctx.token_for_repo(parent_repo), parent_repo, parent, child_id
-        )
+        refs.add_sub_issue(gh, link_token, parent_repo, parent, child_id)
         done.append(f"sub-issue of {parent_repo}#{parent}")
     blockers = [_issue_of(session, r) for r in p.get("blocked_by") or ()]
     listed = issues.blocked_by(gh, token, repo, number)
@@ -375,8 +374,9 @@ def _links(ctx, a: store.Action, session: Session, repo: str, number: int) -> li
             _ISSUE,
         )
         if blocker_id not in have:
+            link_token = ctx.token_for_repos(repo, blocker_repo)
             _fence(ctx, a)
-            issues.add_blocked_by(gh, token, repo, number, blocker_id)
+            issues.add_blocked_by(gh, link_token, repo, number, blocker_id)
             done.append(f"blocked by {blocker_repo}#{blocker}")
     return done
 

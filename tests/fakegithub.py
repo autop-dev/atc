@@ -999,6 +999,14 @@ class FakeGitHub(
             return None
         return inst
 
+    def _issue_accessible(self, bearer: str | None, issue_id: int) -> bool:
+        if not self.enforce_repository_scope:
+            return True
+        return any(
+            issue.get("id") == issue_id and self._authorised(bearer, repo) is not None
+            for (repo, _), issue in self.issues.items()
+        )
+
     def _pull_read(self, bearer: str | None, path: str, url: httpx.URL):
         parts = path.split("/")
         repo = f"{parts[2]}/{parts[3]}"

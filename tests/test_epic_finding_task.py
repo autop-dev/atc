@@ -123,6 +123,7 @@ def _sub(issue: dict) -> dict:
 
 @requires_db
 def test_a_finding_is_filed_as_a_bug_sub_issue_blocking_the_epic(world):
+    world.api.fake.enforce_repository_scope = True
     row = _plan(world)
     world.run_actions()
     assert _row(world, row["id"])["state"] == "done"
@@ -152,6 +153,7 @@ def test_a_finding_is_filed_as_a_bug_sub_issue_blocking_the_epic(world):
 
 @requires_db
 def test_a_control_repository_epic_gets_its_bug_filed_and_linked(world):
+    world.api.fake.enforce_repository_scope = True
     control_epic = ("acme/control", 40)
     world.api.fake.issues[control_epic] = {
         **world.api.fake.issues[EPIC],
