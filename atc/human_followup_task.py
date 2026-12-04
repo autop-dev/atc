@@ -134,7 +134,7 @@ def find(ctx, repo: str, identity: str) -> dict[str, Any] | None:
     found = []
     for item in ctx.svc.github.paginate_list(
         f"/repos/{repo}/issues",
-        bearer=ctx.token,
+        bearer=ctx.token_for_repo(repo),
         what=what,
         params={"state": "all"},
     ):

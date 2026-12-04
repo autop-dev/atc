@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from atc import actions, authoring_actions, orphans
+from atc import actions, authoring_actions, human_followup_task, orphans
 from atc.flows import epic_routing, implementation_hold
 from atc.github import issues
 from atc.github.apps import GitHubApps
@@ -163,6 +163,19 @@ def test_orphan_search_can_reuse_another_repository_task(scoped, monkeypatch):
         "number": 8,
         "id": 9008,
     }
+
+
+def test_followup_recovery_finds_task_from_epic_repository_context(scoped):
+    w = scoped
+    w.ctx.action = replace(w.action, repo_id=CONTROL["id"])
+    w.ctx.repo = CONTROL["full_name"]
+    identity = "a" * 32
+    issue = w.fake.issues["acme/app", 7]
+    issue["body"] = human_followup_task.marker(identity)
+
+    assert human_followup_task.find(w.ctx, "acme/app", identity) == issue
+    assert w.fake.minted == [{"installation_id": 8810, "repository_ids": [APP["id"]]}]
+    assert w.fake.writes == []
 
 
 def test_epic_ancestry_reads_each_repository_with_its_own_token(scoped):
