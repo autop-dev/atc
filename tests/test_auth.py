@@ -30,6 +30,20 @@ def _count(db, table: str) -> int:
         return conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
 
 
+def _cookie_header(response, name: str) -> str:
+    return next(
+        header.lower()
+        for header in response.headers.get_list("set-cookie")
+        if header.startswith(f"{name}=")
+    )
+
+
+def _assert_hardened_deletion(header: str, *, secure: bool) -> None:
+    for attribute in ("httponly", "samesite=lax", "path=/", "max-age=0"):
+        assert attribute in header
+    assert ("secure" in header) is secure
+
+
 def test_sign_in_creates_tenant_workspace_and_a_hardened_session(api):
     api.fake.add_user("alice", 42)
     client = api.client()
@@ -177,6 +191,49 @@ def test_logout_revokes_the_session(api):
     alice.client.cookies.clear()
     # Even replaying the old cookie does not work.
     assert alice.get("/api/v1/me").status_code == 401
+
+
+def test_logout_deletes_host_cookie_with_secure_attributes(api):
+    api.fake.add_user("alice", 42)
+    alice = api.sign_in("alice", link_orgs=False)
+
+    response = alice.post("/api/v1/session/logout")
+
+    assert response.status_code == 204
+    header = _cookie_header(response, "__Host-atc_session")
+    _assert_hardened_deletion(header, secure=True)
+
+
+def test_oauth_cookie_deletion_matches_set(api):
+    api.fake.add_user("alice", 42)
+    client = api.client()
+    start = client.get("/auth/github/start")
+    state = _state(start)
+
+    done = client.get(
+        "/auth/github/callback",
+        params={"code": api.fake.issue_code("alice"), "state": state},
+    )
+
+    set_header = _cookie_header(start, "__Host-atc_oauth")
+    delete_header = _cookie_header(done, "__Host-atc_oauth")
+    for attribute in ("httponly", "secure", "samesite=lax", "path=/"):
+        assert attribute in set_header
+        assert attribute in delete_header
+    assert "max-age=0" in delete_header
+
+
+def test_local_http_deletion_omits_secure(api):
+    svc = api.app.state.services
+    svc.settings = dataclasses.replace(svc.settings, public_url="http://127.0.0.1:8000")
+    api.fake.add_user("alice", 42)
+    alice = api.sign_in("alice", link_orgs=False)
+
+    response = alice.post("/api/v1/session/logout")
+
+    assert response.status_code == 204
+    header = _cookie_header(response, "atc_session")
+    _assert_hardened_deletion(header, secure=False)
 
 
 @pytest.mark.parametrize(

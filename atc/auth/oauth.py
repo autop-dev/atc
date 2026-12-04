@@ -44,12 +44,19 @@ def _to_console(svc: Services, path: str) -> RedirectResponse:
     return RedirectResponse(f"{svc.settings.web_origin}{path}", status_code=303)
 
 
+def _delete_oauth_cookie(response: Response, svc: Services) -> None:
+    response.delete_cookie(
+        sessions.oauth_cookie_name(svc.settings),
+        **sessions.delete_cookie_kwargs(svc.settings),
+    )
+
+
 def _fail(svc: Services, code: str) -> RedirectResponse:
     # The console bounces a still-signed-in browser off /signin, so this line
     # is the only durable trace of why a sign-in did not complete.
     log.info("sign-in failed: %s", code)
     response = _to_console(svc, f"/signin?error={code}")
-    response.delete_cookie(sessions.oauth_cookie_name(svc.settings), path="/")
+    _delete_oauth_cookie(response, svc)
     return response
 
 
@@ -180,7 +187,7 @@ def callback(
             # was used: the usual cause is a browser signed in to another one.
             query = urllib.parse.urlencode({"waitlist": "1", "login": user["login"]})
             response = _to_console(svc, f"/signin?{query}")
-            response.delete_cookie(sessions.oauth_cookie_name(svc.settings), path="/")
+            _delete_oauth_cookie(response, svc)
             return response
         tenant, workspace = svc.identity.upsert_tenant(
             github_user_id=int(user["id"]),
@@ -220,7 +227,7 @@ def callback(
         return _fail(svc, "unavailable")
 
     response = _to_console(svc, return_to)
-    response.delete_cookie(sessions.oauth_cookie_name(svc.settings), path="/")
+    _delete_oauth_cookie(response, svc)
     response.set_cookie(
         sessions.session_cookie_name(svc.settings),
         token,

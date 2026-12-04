@@ -25,7 +25,7 @@ from atc.store.leases import LeaseStore
 from atc.store.records import Tenant, Workspace, WorkspaceAccess
 from atc.store.workspace_access import WorkspaceAccessStore
 
-PLATFORM_ADMIN_LOGIN = "\x67\x69\x76\x69\x70"
+PLATFORM_ADMIN_GITHUB_USER_ID = 14872445
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,7 +65,7 @@ def authenticated(request: Request) -> Ctx:
 
 
 def is_platform_admin(tenant: Tenant) -> bool:
-    return tenant.login.lower() == PLATFORM_ADMIN_LOGIN
+    return tenant.github_user_id == PLATFORM_ADMIN_GITHUB_USER_ID
 
 
 def platform_admin(ctx: Ctx = Depends(authenticated)) -> Ctx:
