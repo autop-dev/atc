@@ -198,6 +198,16 @@ def compare(
     ).json()
 
 
+def commit(client: GitHubClient, token: str, repo: str, sha: str) -> dict[str, Any]:
+    """One commit, used when the plane must prove its exact parent graph."""
+    return client.request(
+        "GET",
+        f"/repos/{repo}/commits/{sha}",
+        what="GET /repos/{repo}/commits/{sha}",
+        bearer=token,
+    ).json()
+
+
 def update_branch(
     client: GitHubClient, token: str, repo: str, number: int, expected_head: str
 ) -> None:

@@ -27,11 +27,18 @@
 	# answers 200; otherwise clients get 503 from Caddy and GitHub marks the
 	# delivery failed for redelivery. Long-polls from runners last up to
 	# ATC_RUNNER_CLAIM_WAIT_SECONDS; the response timeout stays well above it.
+	# There is one upstream, so marking it down refuses every request, even
+	# ones a slow plane would still answer: three consecutive failures (about
+	# 30 s) are needed first. A single slow /readyz turned a stall into
+	# minutes of instant 503s on 2026-12-04. A stale schema still fails every
+	# poll, so a deploy stays gated.
 	reverse_proxy atc:8000 {
 		health_uri /readyz
 		health_interval 10s
 		health_timeout 5s
 		health_status 200
+		health_fails 3
+		health_passes 1
 		transport http {
 			response_header_timeout 120s
 		}

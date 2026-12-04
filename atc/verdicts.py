@@ -38,6 +38,7 @@ from atc.flows import (
     comment_recovery,
     pr_linkage,
     provider_auth,
+    review_rounds,
     review_runtime,
     rubric,
 )
@@ -73,6 +74,7 @@ class Posted:
     # Spec 045 FR-010: the posted ruling, kept on its post row.
     rulings: list[dict[str, str]] | None = None
     waits_on: int | None = None
+    superseded: bool = False
 
     def summary(self) -> dict[str, Any]:
         out = {
@@ -90,6 +92,8 @@ class Posted:
             out["rulings"] = self.rulings
         if self.waits_on is not None:
             out["waits_on"] = self.waits_on
+        if self.superseded:
+            out["superseded"] = True
         return out
 
 
@@ -145,11 +149,16 @@ def process(
         return outcome, {**detail, "posted": {"state": "none", "note": note}}
     # Spec 045 FR-010: a ruling already decided is answered with the rulings
     # its row kept, never with this report's.
+    final_verification = (
+        scope.job.packet.get("review_round_exception") == review_rounds.LAST_FIX
+    )
     kept = (
         {k: scope.row_detail[k] for k in ("note", "rulings") if k in scope.row_detail}
         if scope.job.kind == arbitration.KIND
         else {}
     )
+    if final_verification:
+        kept = dict(scope.row_detail)
     if scope.row_state != "posting":
         return outcome, {**detail, "posted": {**kept, "state": scope.row_state}}
     poster = _Poster(svc, scope, job_id, workspace_id)
@@ -187,6 +196,10 @@ def process(
                 github_ids=github_ids,
                 rulings=kept.get("rulings"),
                 waits_on=reconciled_wait,
+                superseded=any(
+                    rc.SUPERSEDED_REVIEW_MARKER in str(item.get("body") or "")
+                    for item in found
+                ),
             )
             store.record(
                 job_id,
@@ -194,7 +207,13 @@ def process(
                 state="posted",
                 verdict=result.verdict,
                 github_ids=github_ids,
-                detail=_row_detail(result) if result.rulings is not None else None,
+                detail=(
+                    result.summary()
+                    if final_verification
+                    else _row_detail(result)
+                    if result.rulings is not None
+                    else None
+                ),
             )
             return outcome, {**detail, "posted": result.summary()}
     try:
@@ -233,7 +252,7 @@ def process(
         state=result.state,
         verdict=result.verdict,
         github_ids=result.github_ids,
-        detail=_row_detail(result),
+        detail=result.summary() if final_verification else _row_detail(result),
         policy_hold=result.policy_hold,
     )
     if result.fail_job and outcome == "succeeded":
@@ -577,6 +596,7 @@ class _Poster:
                 verdict=verdict,
                 github_ids=ids,
                 fail_job=True,
+                superseded=bool(current and current != self.sha),
             )
         description = ""
         if coverage.partial:
@@ -609,6 +629,7 @@ class _Poster:
             description=description,
             coverage=coverage.record,
             waits_on=wait_dependency if current == self.sha else None,
+            superseded=bool(current and current != self.sha),
         )
 
     def _runtime_outage(self, detail: Mapping[str, Any]) -> bool:

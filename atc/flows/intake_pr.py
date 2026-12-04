@@ -28,7 +28,7 @@ import uuid
 from functools import partial
 
 from atc.db import Rejected
-from atc.flows import comment_intake, followups, review_wait
+from atc.flows import comment_intake, followups, review_rounds, review_wait
 from atc.flows import review_context as rc
 from atc.flows.intake import (
     HOLD_LABELS,
@@ -311,6 +311,14 @@ def dispatch_review(
     if not reactive(labels):
         w.note(f"PR #{pr} not labeled autop/interactive")
         return
+    if login == reviewer:
+        with w.svc.database().transaction() as conn:
+            final_verification = review_rounds.is_verification_feedback(
+                conn, w.project.workspace_id, w.project.id, w.repo_id, pr, body
+            )
+        if final_verification:
+            w.note("bounded verification feedback — needs a human")
+            return
     if (login == reviewer or external) and _terminal_holds(w, pr):
         # The round cap already handed this head to a human; automated
         # reviewer feedback on it would restart the loop the cap stopped

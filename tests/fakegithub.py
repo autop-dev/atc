@@ -152,6 +152,7 @@ class FakeGitHub(
         self.pulls: dict[tuple[str, int], dict[str, Any]] = {}
         self.pull_files: dict[tuple[str, int], list[str]] = {}
         self.reviews: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self.commits: dict[tuple[str, str], dict[str, Any]] = {}
         self.review_comments_by_review: dict[tuple[str, int], list[dict]] = {}
         self.review_comment_errors: dict[tuple[str, int], int] = {}
         self.comments: dict[tuple[str, int], list[dict[str, Any]]] = {}
@@ -492,6 +493,17 @@ class FakeGitHub(
             and method == "GET"
         ):
             return self._status_read(bearer, path)
+        if path.startswith("/repos/") and "/commits/" in path and method == "GET":
+            parts = path.split("/")
+            repo, sha = f"{parts[2]}/{parts[3]}", parts[5]
+            if self._authorised(bearer, repo) is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            found = self.commits.get((repo, sha))
+            return (
+                httpx.Response(200, json=found)
+                if found is not None
+                else httpx.Response(404, json={"message": "Not Found"})
+            )
         if path.startswith("/repos/") and "/statuses/" in path and method == "POST":
             return self._status_write(
                 bearer, path, json.loads(request.content or b"{}")

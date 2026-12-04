@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import quote
 
 from atc import projectconfig
-from atc.flows import ci_rerun, declared_gates, epic_routing, gatedecl
+from atc.flows import ci_rerun, declared_gates, epic_routing, gatedecl, review_rounds
 from atc.flows import mergepolicy as mp
 from atc.flows.intake import planned
 from atc.github import issues, pulls, reads
@@ -481,11 +481,29 @@ def _freshen(ctx, repo_id: int, repo: str, pr: dict) -> str | None:
         return "wait:base-freshness-unknown"
     reasons = ["behind"]
     try:
+        live = pulls.pull(ctx.svc.github, ctx.token, repo, number)
+        live_base = live.get("base") or {}
+        base_sha = str(live_base.get("sha") or "")
+        if (
+            str((live.get("head") or {}).get("sha") or "") != head
+            or str(live_base.get("ref") or "") != base
+        ):
+            base_sha = ""
         token = _coder_token(ctx, repo_id)
         if not outbox.claim_current(ctx.svc.database(), ctx.action):
             reasons.append("branch-update-skipped:claim-lost")
         else:
-            pulls.update_branch(ctx.svc.github, token, repo, number, head)
+            with review_rounds.pending_base_update(
+                ctx.svc.database(),
+                ctx.action.workspace_id,
+                ctx.action.project_id,
+                repo,
+                number,
+                before=head,
+                base_ref=base,
+                base_sha=base_sha,
+            ):
+                pulls.update_branch(ctx.svc.github, token, repo, number, head)
             reasons.append("branch-updated")
     except _NoCoder as exc:
         reasons.append(f"branch-update-skipped:{exc}")

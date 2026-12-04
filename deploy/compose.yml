@@ -10,11 +10,16 @@
 # profile's `postgres-dev` publishes 127.0.0.1:5433 for a locally running
 # uvicorn (port 8000) and never collides with the Autopilot receiver (8787).
 #
-# Memory budget (e2-micro, 1 GB RAM + 1 GB swap as a safety net): limits are
-# ceilings, not reservations. Typical resident use at alpha is roughly
-# postgres 60-120 MB, atc 120-180 MB, caddy 30-50 MB, backup < 10 MB idle, plus
-# the Docker daemon and Debian (~250 MB). Sustained swap use is the trigger to
-# resize to e2-small (deploy/README.md).
+# Memory budget (e2-small, 2 GB RAM + 1 GB host swap): limits are ceilings,
+# not reservations; together with the Docker daemon (~100 MB) and Debian they
+# stay under the VM's RAM. `atc` gets no swap (memswap_limit = mem_limit): a
+# container at its limit with Docker's default swap allowance (as much again)
+# thrashes inside its own cgroup while the host has free RAM. On 2026-12-04
+# atc sat at 320 MB with 241 MB swapped and stalled every request for three
+# minutes. Out of memory, the kernel kills uvicorn instead; `restart` brings it
+# back in seconds and leases/epochs already cover a crash mid-job. PostgreSQL
+# keeps the default allowance: a killed backend would restart the whole server.
+# `atc-diag mem` shows RAM, swap and major faults per service.
 #
 # Local rehearsal overrides (never used in production): ATC_ENV_FILE and
 # ATC_KEYS_DIR point at throwaway files, ATC_HTTP_PORT / ATC_HTTPS_PORT move
@@ -42,14 +47,14 @@ x-postgres: &postgres
     POSTGRES_PASSWORD: ${ATC_DB_PASSWORD:?set ATC_DB_PASSWORD in deploy/.env}
     POSTGRES_DB: ${ATC_DB_NAME:-atc}
     POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
-  # Sized for the alpha e2-micro (1 GB RAM); raise with the VM. 40 connections
+  # Sized for the e2-small (2 GB RAM); raise with the VM. 40 connections
   # cover one uvicorn worker's pool (ATC_DB_POOL_SIZE 10), migrate and backup.
   command:
     - postgres
     - -c
     - shared_buffers=128MB
     - -c
-    - effective_cache_size=256MB
+    - effective_cache_size=384MB
     - -c
     - work_mem=4MB
     - -c
@@ -70,7 +75,9 @@ x-atc-image: &atc-image
 services:
   postgres:
     <<: *postgres
-    mem_limit: 320m
+    # release.sh never recreates postgres: a new limit applies only when the
+    # operator recreates it (RUNBOOK.md, Updating the plane).
+    mem_limit: 512m
     shm_size: 128m
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -107,7 +114,8 @@ services:
     <<: *atc-image
     restart: unless-stopped
     logging: *logging
-    mem_limit: 320m
+    mem_limit: 640m
+    memswap_limit: 640m
     env_file: ${ATC_ENV_FILE:-.env}
     environment:
       ATC_DATABASE_URL: postgresql://${ATC_DB_USER:-atc}:${ATC_DB_PASSWORD_URL:-${ATC_DB_PASSWORD}}@postgres:5432/${ATC_DB_NAME:-atc}

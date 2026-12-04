@@ -33,6 +33,7 @@ from atc.flows import (
     implement,
     implementation_hold,
     read_repos,
+    review_rounds,
     rubric,
 )
 from atc.flows import review_context as rc
@@ -245,6 +246,8 @@ def build_pr_review_job(
     priority: str = "P1",
     arbitration_head: str = "",
     terminal_rearm: bool = False,
+    round_cap_previous_head: str = "",
+    round_cap_expected_head: str = "",
 ) -> JobRecord:
     reads = Reads(svc, project, repo_id)
     config = projectconfig.for_project(project)
@@ -286,12 +289,31 @@ def build_pr_review_job(
     if files is None:
         raise Rejected("could not enumerate changed files — no verdict")
     reviews = pulls.reviews(gh, token, reads.repo, number)
+    exception = None
     if not forced and not terminal_rearm:
         # An unknown count fails closed for automatic reviews; the escalation
         # that labels needs-human is a phase-4 intake action.
         count = rc.reviewer_review_count(reviews, reads.bots["reviewer"])
         cap = config.limits["reviewer_rounds"]
-        if count >= cap:
+        if count >= cap and round_cap_previous_head:
+            exception = review_rounds.cap_exception(
+                database=svc.database(),
+                github=gh,
+                token=token,
+                workspace_id=project.workspace_id,
+                project_id=project.id,
+                repo=reads.repo,
+                number=number,
+                reviews=reviews,
+                reviewer_bot=reads.bots["reviewer"],
+                count=count,
+                cap=cap,
+                previous_head=round_cap_previous_head,
+                expected_head=round_cap_expected_head,
+                current_head=sha,
+                pull=pull,
+            )
+        if count >= cap and exception is None:
             raise Rejected(
                 f"review rounds exhausted ({count} of {cap}) — "
                 "needs a human; ask for a forced re-review"
@@ -364,6 +386,9 @@ def build_pr_review_job(
         "continuity": rc.continuity_wire(continuity),
         "approval_gate": gate,
     }
+    if exception == review_rounds.LAST_FIX:
+        # Plane-only: settlement must enforce the boundary without another push.
+        packet["review_round_exception"] = exception
     if spec:
         # Not gated (`protocol.REVIEW_SPEC`): an older runner ignores it and
         # reviews from the anchor.

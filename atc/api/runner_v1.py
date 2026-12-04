@@ -393,6 +393,7 @@ def _packet(
                 "default_branch": row["default_branch"],
             }
         packet = routing.with_open_circuits(job.packet, open_now, runner_runtimes)
+        packet.pop("review_round_exception", None)  # plane-only cap boundary
         if job.kind == reap.KIND and repo is not None:
             # Branches live work still needs, read at claim (spec 306).
             packet = reap.at_claim(

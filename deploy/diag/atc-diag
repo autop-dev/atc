@@ -12,6 +12,8 @@
 #   atc-diag logs [SERVICE] [--since D] [--grep TEXT]
 #                                        SERVICE: atc (default) caddy postgres backup migrate
 #                                        D: 15m, 2h, 1d (default 1h); at most 5000 lines
+#   atc-diag mem                         host memory, and per service: RAM, swap,
+#                                        limits and major page faults (cgroup v2)
 #   atc-diag job UUID                    job, lease, attempts, last 200 events
 #   atc-diag queue                       live jobs (queued, leased, reconciling)
 #   atc-diag jobs [--state S] [--kind K] [--limit N]
@@ -33,8 +35,10 @@ umask 077
 if [[ $(id -u) -eq 0 ]]; then
   PATH=/usr/sbin:/usr/bin:/sbin:/bin
   root=/srv/atc
+  cgroup=/sys/fs/cgroup
 else
   root=${ATC_DEPLOY_ROOT:-/srv/atc}
+  cgroup=${ATC_CGROUP_ROOT:-/sys/fs/cgroup}
 fi
 
 UUID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -46,7 +50,7 @@ die() {
 }
 
 usage() {
-  sed -n '10,22p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '10,24p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -80,6 +84,8 @@ cmd_logs() {
       --since)
         [[ ${2:-} =~ ^[0-9]{1,4}[smhd]$ ]] || die "logs: --since takes 15m, 2h, 1d"
         since=$2
+        # Docker parses Go durations, which have no day unit: 1d → 24h.
+        [[ $since == *d ]] && since="$((10#${since%d} * 24))h"
         shift 2
         ;;
       --grep)
@@ -95,6 +101,38 @@ cmd_logs() {
   else
     dc logs --no-color --since "$since" --tail "$MAX_LOG_LINES" "$service"
   fi
+}
+
+# Per-service memory from the containers' own cgroups (systemd driver, cgroup
+# v2). `docker stats` shows RAM against the limit but not swap; a container
+# swapping inside its own limit while the host has free RAM stalled the plane
+# on 2026-12-04, and only memory.swap.current and pgmajfault showed it.
+mib() { if [[ $1 =~ ^[0-9]+$ ]]; then echo "$(($1 / 1048576))M"; else echo "$1"; fi; }
+cg() { if [[ -r $1 ]]; then cat "$1"; else echo n/a; fi; }
+
+cmd_mem() {
+  [[ $# -eq 0 ]] || die "mem: takes no arguments"
+  free -m
+  echo
+  printf '%-9s %8s %8s %8s %8s %12s\n' SERVICE RAM LIMIT SWAP SWAP_MAX MAJFAULTS
+  local svc id dir faults
+  for svc in atc postgres caddy backup; do
+    id=$(dc ps -q "$svc")
+    if [[ -z $id ]]; then
+      printf '%-9s %8s\n' "$svc" "down"
+      continue
+    fi
+    [[ $id =~ ^[0-9a-f]{12,64}$ ]] || die "mem: unexpected container id"
+    # `ps -q` may abbreviate; the cgroup directory carries the full id.
+    dir=$(compgen -G "$cgroup/system.slice/docker-$id*.scope" | head -n 1 || true)
+    faults=n/a
+    [[ -n $dir && -r $dir/memory.stat ]] &&
+      faults=$(awk '$1 == "pgmajfault" { print $2 }' "$dir/memory.stat")
+    printf '%-9s %8s %8s %8s %8s %12s\n' "$svc" \
+      "$(mib "$(cg "$dir/memory.current")")" "$(mib "$(cg "$dir/memory.max")")" \
+      "$(mib "$(cg "$dir/memory.swap.current")")" "$(mib "$(cg "$dir/memory.swap.max")")" \
+      "$faults"
+  done
 }
 
 cmd_job() {
@@ -216,11 +254,12 @@ case $verb in
     dc ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Status}}\t{{.Image}}'
     ;;
   logs) cmd_logs "$@" ;;
+  mem) cmd_mem "$@" ;;
   job) cmd_job "$@" ;;
   queue) cmd_queue "$@" ;;
   jobs) cmd_jobs "$@" ;;
   runners) cmd_runners "$@" ;;
   pulls) cmd_pulls "$@" ;;
   -h | --help | help) usage ;;
-  *) die "unknown verb (sha, ps, logs, job, queue, jobs, runners, pulls)" ;;
+  *) die "unknown verb (sha, ps, logs, mem, job, queue, jobs, runners, pulls)" ;;
 esac

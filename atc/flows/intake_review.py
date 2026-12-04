@@ -229,10 +229,34 @@ def dispatch_pr_rereview(w: Work, d: Delivery, pull: dict) -> None:
         if not reactive(labels_of(pull)):
             w.note(f"PR #{number} not labeled autop/interactive")
             return
-    _review_head(w, d, number, str(head.get("sha") or ""))
+    previous = ""
+    expected = ""
+    if sender == w.bots["coder"]:
+        before = rc.commit_oid(d.payload.get("before"))
+        after = rc.commit_oid(d.payload.get("after"))
+        current = rc.commit_oid(str(head.get("sha") or ""))
+        if before and after and after.lower() == current.lower():
+            previous = before
+            expected = after
+    _review_head(
+        w,
+        d,
+        number,
+        str(head.get("sha") or ""),
+        round_cap_previous_head=previous,
+        round_cap_expected_head=expected,
+    )
 
 
-def _review_head(w: Work, d: Delivery, number: int, head_sha: str) -> None:
+def _review_head(
+    w: Work,
+    d: Delivery,
+    number: int,
+    head_sha: str,
+    *,
+    round_cap_previous_head: str = "",
+    round_cap_expected_head: str = "",
+) -> None:
     """The terminal gate, then review; C15 leaves CI to the merge stage."""
     dependency = review_wait.waiting_on(w, w.repo, number)
     saved_dependency = dependency
@@ -348,7 +372,13 @@ def _review_head(w: Work, d: Delivery, number: int, head_sha: str) -> None:
         )
     clear(w, f"review-ci:{w.repo}#{number}")
     try:
-        record = _build_review(w, number, terminal_rearm=basis_rearm)
+        record = _build_review(
+            w,
+            number,
+            terminal_rearm=basis_rearm,
+            round_cap_previous_head=round_cap_previous_head,
+            round_cap_expected_head=round_cap_expected_head,
+        )
     except Rejected as exc:
         _review_refused(w, d, number, head_sha, str(exc), basis=basis)
         return
@@ -360,7 +390,14 @@ def _review_head(w: Work, d: Delivery, number: int, head_sha: str) -> None:
     w.note(f"queued pr_review {record.target}")
 
 
-def _build_review(w: Work, number: int, *, terminal_rearm: bool = False) -> JobRecord:
+def _build_review(
+    w: Work,
+    number: int,
+    *,
+    terminal_rearm: bool = False,
+    round_cap_previous_head: str = "",
+    round_cap_expected_head: str = "",
+) -> JobRecord:
     from atc.flows import followups
 
     return followups.build(
@@ -372,6 +409,8 @@ def _build_review(w: Work, number: int, *, terminal_rearm: bool = False) -> JobR
             "number": number,
             "priority": "P1",
             "terminal_rearm": terminal_rearm,
+            "round_cap_previous_head": round_cap_previous_head,
+            "round_cap_expected_head": round_cap_expected_head,
         },
     )
 
