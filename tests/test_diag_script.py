@@ -20,6 +20,8 @@ from tests import factories as f
 SCRIPT = Path(__file__).resolve().parents[1] / "deploy" / "diag" / "atc-diag"
 SHA = "b" * 40
 JOB = "3d2bdcac-3da0-43b5-b65f-eaebb11e2502"
+ATC_ID = "a" * 64
+PG_ID = "c" * 64
 # A compose verb that changes state must never appear in any call.
 MUTATING = {"up", "down", "start", "stop", "restart", "rm", "run", "kill", "build"}
 
@@ -42,8 +44,14 @@ def diag(tmp_path):
         '#!/usr/bin/env bash\necho "$ATC_TAG|$*" >> "$CALLS"\n'
         'if [[ "$*" == *" exec -T postgres "* ]]; then cat >> "$STDIN_LOG"; fi\n'
         'if [[ "$*" == *" logs "* ]]; then printf "line one\\njob %s here\\n" "$JOB"; fi\n'
+        'if [[ "$*" == *" ps -q atc" ]]; then echo "${ATC_ID:0:12}"; fi\n'
+        'if [[ "$*" == *" ps -q postgres" ]]; then echo "$PG_ID"; fi\n'
     )
     docker.chmod(0o755)
+    free = binaries / "free"
+    free.write_text('#!/usr/bin/env bash\necho "Mem: 1976 1086 452"\n')
+    free.chmod(0o755)
+    cgroup = tmp_path / "cgroup"
 
     def run(*args):
         env = {
@@ -53,6 +61,9 @@ def diag(tmp_path):
             "CALLS": str(calls),
             "STDIN_LOG": str(stdin_log),
             "JOB": JOB,
+            "ATC_CGROUP_ROOT": str(cgroup),
+            "ATC_ID": ATC_ID,
+            "PG_ID": PG_ID,
         }
         proc = subprocess.run(
             ["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True
@@ -64,6 +75,7 @@ def diag(tmp_path):
         return proc, recorded, sent
 
     run.root = root
+    run.cgroup = cgroup
     return run
 
 
@@ -94,6 +106,48 @@ def test_logs_default_to_the_last_hour_of_atc_capped(diag):
     assert proc.returncode == 0
     assert calls == [
         _compose_prefix(diag.root) + " logs --no-color --since 1h --tail 5000 atc"
+    ]
+
+
+def test_logs_since_days_are_passed_to_docker_as_hours(diag):
+    # Docker parses Go durations, which have no day unit (`1d` was refused on
+    # the VM mid-incident, 2026-12-04).
+    proc, calls, _ = diag("logs", "postgres", "--since", "2d")
+    assert proc.returncode == 0
+    assert calls == [
+        _compose_prefix(diag.root) + " logs --no-color --since 48h --tail 5000 postgres"
+    ]
+
+
+def _scope(diag, cid, current, swap, faults):
+    scope = diag.cgroup / "system.slice" / f"docker-{cid}.scope"
+    scope.mkdir(parents=True)
+    for name, value in {
+        "memory.current": current,
+        "memory.max": 640 * 2**20,
+        "memory.swap.current": swap,
+        "memory.swap.max": "max",
+        "memory.stat": f"anon 1\npgmajfault {faults}\npgfault 9\n",
+    }.items():
+        (scope / name).write_text(f"{value}\n")
+
+
+def test_mem_shows_ram_swap_and_major_faults_per_service(diag):
+    _scope(diag, ATC_ID, 282 * 2**20, 241 * 2**20, 70888)
+    proc, calls, _ = diag("mem")
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "Mem: 1976 1086 452"
+    rows = {line.split()[0]: line.split()[1:] for line in lines[2:]}
+    # atc's abbreviated `ps -q` id still finds its full-id cgroup scope.
+    assert rows["SERVICE"] == ["RAM", "LIMIT", "SWAP", "SWAP_MAX", "MAJFAULTS"]
+    assert rows["atc"] == ["282M", "640M", "241M", "max", "70888"]
+    # A running container whose cgroup is unreadable answers n/a, not an error.
+    assert rows["postgres"] == ["n/a"] * 5
+    assert rows["caddy"] == ["down"] and rows["backup"] == ["down"]
+    assert calls == [
+        _compose_prefix(diag.root) + f" ps -q {svc}"
+        for svc in ("atc", "postgres", "caddy", "backup")
     ]
 
 
@@ -132,6 +186,8 @@ def test_logs_grep_is_a_fixed_string_filter(diag):
         ("pulls", "--limit", "500"),
         ("pulls", "extra"),
         ("ps", "--all"),
+        ("mem", "atc"),
+        ("logs", "--since", "99999d"),
         ("sha", "x"),
     ],
 )
@@ -179,6 +235,7 @@ def test_no_verb_ever_issues_a_mutating_compose_command(diag):
         ("sha",),
         ("ps",),
         ("logs",),
+        ("mem",),
         ("job", JOB),
         ("queue",),
         ("jobs",),
