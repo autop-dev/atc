@@ -27,6 +27,7 @@ from atc.flows import (
     review_abort,
     review_infra,
     review_partial,
+    review_rounds,
     review_runtime,
     review_wait,
 )
@@ -464,6 +465,8 @@ def pr_review(conn, plan: Plan, job: Job, outcome, detail, charged):
         return "failed", note
     if state == "posted":
         _record_coverage(conn, job, posted.get("review_coverage"))
+        if review_rounds.hand_off_verification(conn, plan, job):
+            return "needs_human", review_rounds.VERIFICATION_HOLD
         if outcome == "failed":
             plan.status("pr_review", "failure", note, sha=sha)
             return "failed", note
