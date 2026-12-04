@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from atc.db import Rejected
 from atc.github.client import GitHubError
@@ -65,14 +65,15 @@ def reason(read, repo: str, issue: int, question_label="blocked-on-question") ->
     return ""
 
 
-def check(gh, token: str, repo: str, issue: int) -> str:
+def check(gh, token: str | Callable[[str], str], repo: str, issue: int) -> str:
     def read(path, pages=False):
         try:
+            auth = token("/".join(path.split("/")[1:3])) if callable(token) else token
             if not pages:
                 return gh.request(
                     "GET",
                     "/" + path,
-                    bearer=token,
+                    bearer=auth,
                     what="GET implementation issue hold",
                 ).json()
             result = []
@@ -80,7 +81,7 @@ def check(gh, token: str, repo: str, issue: int) -> str:
                 rows = gh.request(
                     "GET",
                     "/" + path,
-                    bearer=token,
+                    bearer=auth,
                     params={"per_page": 100, "page": page},
                     what="GET implementation dependencies",
                 ).json()

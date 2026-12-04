@@ -222,7 +222,12 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
             None
             if mp.is_epic_base(base)
             else gatedecl.read(
-                ctx.svc.apps, gh, ctx.installation.installation_id, repo, base
+                ctx.svc.apps,
+                gh,
+                ctx.installation.installation_id,
+                repo,
+                base,
+                token=token,
             )
         )
     except GitHubUnavailable:

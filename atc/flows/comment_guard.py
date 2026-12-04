@@ -154,7 +154,7 @@ def _parent_hold(reads: Reads, number: int) -> bool:
     names = {str(row["full_name"]).casefold() for row in rows}
     parent = github_reads.root_epic(
         reads.svc.github,
-        reads.token,
+        reads.token_for_repo,
         reads.repo,
         number,
         strict=True,
@@ -263,7 +263,7 @@ def validate(
         if (source.target_kind == "pr") != is_pr or target.get("state") != "open":
             return _refused(source, "target_changed", superseded=True)
         held = implementation_hold.check(
-            svc.github, reads.token, reads.repo, source.number
+            svc.github, reads.token_for_repo, reads.repo, source.number
         )
         if held or _parent_hold(reads, source.number):
             return _refused(source, "policy_hold")

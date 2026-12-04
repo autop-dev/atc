@@ -180,14 +180,25 @@ def address_review(conn, plan: Plan, job: Job, outcome, detail, charged):
     before = str(detail.get("remote_head_before") or "").lower()
     if detail.get("pushed") or not built or before in {"", built}:
         sha = str(detail.get("sha") or "")
-        plan.status("address_review", state, description, sha=sha)
+        reported_oid = plan.status(
+            "address_review", state, description, sha=sha, sha_field="sha"
+        )
+    else:
+        reported_oid = ""
     # else spec 037 S1.7: the PR had left the built head before a run, failed
     # or successful, that pushed no change; the new head gets no revise
     # status, and the settle's `_resolve_claim_status` ends the built head's
     # pending with the note.
     pushed_sha = str(detail.get("pushed_sha") or "")
-    if detail.get("pushed") and pushed_sha and pushed_sha != detail.get("sha"):
-        plan.status("address_review", state, description, sha=pushed_sha)
+    pushed_oid = plan.status_oid(pushed_sha, "pushed_sha")
+    if detail.get("pushed") and pushed_oid and pushed_oid != reported_oid:
+        plan.status(
+            "address_review",
+            state,
+            description,
+            sha=pushed_oid,
+            sha_field="pushed_sha",
+        )
     if handoff:
         return "needs_human", handoff
     return finish_run(run, cap=job.cap, needs_human=retry_terminal)

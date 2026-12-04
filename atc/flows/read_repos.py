@@ -22,12 +22,13 @@ def for_packet(svc, project, config, repo, base, token) -> list[dict]:
         row = members.get(target.casefold())
         if row is None:
             continue
+        target_token = token(str(row["full_name"])) if callable(token) else token
         ref = row["default_branch"]
         if not ref:
             found = svc.github.request(
                 "GET",
                 f"/repos/{row['full_name']}",
-                bearer=token,
+                bearer=target_token,
                 what="GET /repos/{repo}",
             ).json()
             ref = found.get("default_branch") if isinstance(found, dict) else None
@@ -38,7 +39,7 @@ def for_packet(svc, project, config, repo, base, token) -> list[dict]:
                 response = svc.github.request(
                     "GET",
                     f"/repos/{row['full_name']}/branches/{base}",
-                    bearer=token,
+                    bearer=target_token,
                     what="GET /repos/{repo}/branches/{branch}",
                 )
             except GitHubError as exc:

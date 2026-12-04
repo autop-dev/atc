@@ -31,7 +31,7 @@ def _safe(value: Any, size: int) -> str:
 
 def _comment(ctx: Any, action: store.Action, repo: str, number: int, body: str):
     token = f"<!-- autop:autop-blocker-action:{action.id} -->"
-    gh, auth = ctx.svc.github, ctx.token
+    gh, auth = ctx.svc.github, ctx.token_for_repo(repo)
     if not issues.find_comment(gh, auth, repo, number, token, ctx.bot):
         _fence(ctx, action)
         issues.comment(gh, auth, repo, number, f"{body}\n\n{token}")
@@ -131,6 +131,7 @@ def file(ctx: Any, action: store.Action) -> dict[str, Any]:
             blocker_number,
         )
     repo, number = str(target["repo"]), int(target["number"])
+    auth = ctx.token_for_repo(repo)
     if "pull_request" not in issues.issue(gh, auth, repo, number):
         linked = issues.blocked_by(gh, auth, repo, number)
         if not any(item.get("id") == blocker_id for item in linked):

@@ -97,7 +97,7 @@ def root_parent(client, token, repo: str, number: int, allowed: set[str]):
             parent = client.request(
                 "GET",
                 f"/repos/{repo}/issues/{number}/parent",
-                bearer=token,
+                bearer=token(repo) if callable(token) else token,
                 what="GET /repos/{repo}/issues/{number}/parent",
             ).json()
         except GitHubError as exc:
@@ -139,6 +139,7 @@ def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=No
     from atc.flows import epic as epic_flow
     from atc.github import issues, reads
 
+    repo_token = token(repo) if callable(token) else token
     parent = root_parent(client, token, repo, number, allowed)
     mirror = integration_branch(body)
     if parent is None:
@@ -157,7 +158,12 @@ def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=No
         if repo.casefold() in map(str.casefold, integration):
             raise Rejected("epic-base: repository is both direct and integration")
         parent_repo, _, parent_number = parent["ref"].partition("#")
-        subs = reads.sub_issues(client, token, parent_repo, int(parent_number))
+        subs = reads.sub_issues(
+            client,
+            token(parent_repo) if callable(token) else token,
+            parent_repo,
+            int(parent_number),
+        )
         if not isinstance(subs, list):
             raise Rejected("epic-base: sub-issues unreadable")
         sub_refs = [_issue_ref(sub) for sub in subs]
@@ -190,7 +196,10 @@ def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=No
             }
             try:
                 native = issues.blocked_by(
-                    client, token, sibling_repo, int(sibling["number"])
+                    client,
+                    token(sibling_repo) if callable(token) else token,
+                    sibling_repo,
+                    int(sibling["number"]),
                 )
             except (GitHubError, KeyError, TypeError, ValueError) as exc:
                 raise Rejected("epic-base: sibling blockers unreadable") from exc
@@ -211,7 +220,7 @@ def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=No
             client.request(
                 "GET",
                 f"/repos/{repo}/branches/{branch}",
-                bearer=token,
+                bearer=repo_token,
                 what="GET /repos/{repo}/branches/{branch}",
             )
         except GitHubError as exc:
@@ -225,7 +234,7 @@ def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=No
         client.request(
             "GET",
             f"/repos/{repo}/branches/{branch}",
-            bearer=token,
+            bearer=repo_token,
             what="GET /repos/{repo}/branches/{branch}",
         )
     except GitHubError as exc:
@@ -269,7 +278,13 @@ def _parents(ctx, repo: str, pr: dict):
         cache[cache_key] = [
             (
                 issue_repo,
-                root_parent(ctx.svc.github, ctx.token, issue_repo, number, allowed),
+                root_parent(
+                    ctx.svc.github,
+                    getattr(ctx, "token_for_repo", None) or ctx.token,
+                    issue_repo,
+                    number,
+                    allowed,
+                ),
             )
             for issue_repo, number in dict.fromkeys(refs)
         ]
@@ -303,7 +318,13 @@ def expected_base(ctx, repo: str, pr: dict) -> str:
         body = parent.get("body") or ""
         direct = rules.direct_repos(body, rules._owner(parent["ref"])) or ()
         value = (
-            _default_branch(ctx.svc, ctx.token, issue_repo)
+            _default_branch(
+                ctx.svc,
+                ctx.token_for_repo(issue_repo)
+                if hasattr(ctx, "token_for_repo")
+                else ctx.token,
+                issue_repo,
+            )
             if issue_repo.casefold() in map(str.casefold, direct)
             else integration_branch(body)
         )

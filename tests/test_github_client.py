@@ -5,7 +5,12 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.github.client import (
+    GitHubClient,
+    GitHubError,
+    GitHubRefused,
+    GitHubUnavailable,
+)
 
 
 def _client(handler) -> GitHubClient:
@@ -179,3 +184,23 @@ def test_a_request_without_params_leaves_the_url_alone():
     )
     (url,) = seen
     assert str(url).endswith("/repos/o/r/issues?state=open&labels=a%2Cb")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/repos/acme/./issues",
+        "/repos/acme/../issues",
+        "/repos/acme/%2e/issues",
+        "/repos/acme/%2E%2e/issues",
+        "https://api.github.test/repos/acme/%2e%2E/issues?page=2",
+    ],
+)
+def test_dot_segments_are_refused_before_io(url):
+    seen = []
+    client = _client(lambda request: seen.append(request) or httpx.Response(200))
+    with pytest.raises(GitHubRefused) as caught:
+        client.request("GET", url, what="GET intended endpoint")
+    assert seen == []
+    assert str(caught.value) == "GitHub request refused for GET intended endpoint"
+    assert url not in str(caught.value)

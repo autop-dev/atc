@@ -515,6 +515,7 @@ def test_final_attempt_create_is_reconciled_and_handed_off(
     claim, finds that issue by its marker and names it on the epic."""
     row = _planned(world, api)
     fake = api.fake
+    fake.enforce_repository_scope = True
     real_create = fake._issue_create
     with api.db.transaction() as conn:
         conn.execute(

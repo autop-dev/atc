@@ -165,9 +165,13 @@ def test_contract_limits_are_inclusive_and_count_after_strip():
 
 def test_read_treats_absent_or_invalid_as_no_declaration(monkeypatch, caplog):
     reads = iter((None, "version = 2"))
-    monkeypatch.setattr(gatedecl.queries, "repo_file", lambda *args: next(reads))
+    monkeypatch.setattr(
+        gatedecl.queries, "repo_file", lambda *args, **kwargs: next(reads)
+    )
 
-    assert gatedecl.read({}, object(), 7, "acme/app", "main") is None
+    assert gatedecl.read({}, object(), 7, "acme/app", "main", token="scoped") is None
     with caplog.at_level(logging.DEBUG, logger="atc.flows.gatedecl"):
-        assert gatedecl.read({}, object(), 7, "acme/app", "main") is None
+        assert (
+            gatedecl.read({}, object(), 7, "acme/app", "main", token="scoped") is None
+        )
     assert "version: unsupported 2" in caplog.text

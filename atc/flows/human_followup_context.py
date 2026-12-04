@@ -37,7 +37,7 @@ from typing import Any
 from atc.flows import implement
 from atc.flows.deploy_gate import MARKER as DEPLOY_GATE_MARKER
 from atc.flows.review_context import POLICY_HOLD_MARKER
-from atc.github import issues, pulls
+from atc.github import issues, pulls, repo_auth
 from atc.github.client import GitHubError
 from atc.redact import redact_text
 from atc.services import Services
@@ -112,7 +112,10 @@ def _build(
     releases: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     gh = svc.github
-    token = svc.apps["atc"].installation_token(installation_id).token
+
+    def token_for_repo(repo: str) -> str:
+        return repo_auth.token_for_repo(svc, installation_id, repo)
+
     owner = epic_repo.split("/")[0].lower()
     sources: list[dict[str, Any]] = []
     comments = 0
@@ -131,7 +134,9 @@ def _build(
     def thread(prefix: str, repo: str, number: int) -> None:
         nonlocal comments
         try:
-            found = issues.conversation(gh, token, repo, number, COMMENTS_MAX)
+            found = issues.conversation(
+                gh, token_for_repo(repo), repo, number, COMMENTS_MAX
+            )
         except GitHubError as exc:
             raise Refused(
                 f"the comments of {repo}#{number} are unreadable ({exc.status})"
@@ -152,7 +157,7 @@ def _build(
             sid = f"{prefix}:{repo}#{number}:comment:{c['id']}"
             add(sid, "comment", f"{repo}#{number}", c["author"], c["url"], c["body"])
 
-    epic = issues.issue(gh, token, epic_repo, epic_number)
+    epic = issues.issue(gh, token_for_repo(epic_repo), epic_repo, epic_number)
     ref = f"{epic_repo}#{epic_number}"
     if "body" not in epic or not isinstance(epic["body"], str | None):
         raise Refused(f"the epic {ref} was read without its body")
@@ -189,7 +194,7 @@ def _build(
         try:
             record, reason = pulls.release_pull(
                 gh,
-                token,
+                token_for_repo(repo),
                 repo,
                 number,
                 branch=branch,

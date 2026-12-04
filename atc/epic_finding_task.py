@@ -132,7 +132,9 @@ def find(
     title: str,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Find the open identity and newest closed marker predecessor."""
-    listed = reads.sub_issues(ctx.svc.github, ctx.token, epic_repo, epic_number)
+    listed = reads.sub_issues(
+        ctx.svc.github, ctx.token_for_repo(epic_repo), epic_repo, epic_number
+    )
     if listed is None:
         raise GitHubError(200, "the epic's sub-issues are unreadable")
     marked_open, titled_open, closed = [], [], []
@@ -291,13 +293,12 @@ def _with_line(body: str, line: str) -> str:
 def _blocked_line(ctx: Any, a: store.Action, epic_repo: str, number: int) -> None:
     line = f"Blocked-by: {ctx.repo}#{number}"
     epic_number = a.payload["epic_number"]
-    current = _body(issues.issue(ctx.svc.github, ctx.token, epic_repo, epic_number))
+    token = ctx.token_for_repo(epic_repo)
+    current = _body(issues.issue(ctx.svc.github, token, epic_repo, epic_number))
     pending = a.result.get(BODY_WRITE)
     lost = None
     if isinstance(pending, dict):
-        edits, whole = issues.body_edits(
-            ctx.svc.github, ctx.token, epic_repo, epic_number
-        )
+        edits, whole = issues.body_edits(ctx.svc.github, token, epic_repo, epic_number)
         try:
             lost = _overwritten(
                 edits, str(pending.get("before")), str(pending.get("written"))
@@ -332,12 +333,16 @@ def _blocked_line(ctx: Any, a: store.Action, epic_repo: str, number: int) -> Non
             # A failed PATCH must not discard the human body we are restoring.
             step["restore"] = wanted
         _save_body(ctx, a, step)
-        issues.edit_body(ctx.svc.github, ctx.token, epic_repo, epic_number, wanted)
-        edits, _whole = issues.body_edits(
-            ctx.svc.github, ctx.token, epic_repo, epic_number
+        issues.edit_body(
+            ctx.svc.github,
+            token,
+            epic_repo,
+            epic_number,
+            wanted,
         )
+        edits, _whole = issues.body_edits(ctx.svc.github, token, epic_repo, epic_number)
         lost = _overwritten(edits, step["before"], step["written"])
-        checked = _body(issues.issue(ctx.svc.github, ctx.token, epic_repo, epic_number))
+        checked = _body(issues.issue(ctx.svc.github, token, epic_repo, epic_number))
         if lost is not None:
             if _digest(checked) != step["written"]:
                 raise GitHubError(
@@ -497,7 +502,8 @@ def hand_off(a: store.Action, *, exhausted: bool = True) -> Callable[[Any], Any]
 def file(ctx: Any, a: store.Action) -> dict[str, Any]:
     epic_repo, epic_number = _scope(ctx, a)
     p, gh, token, db = a.payload, ctx.svc.github, ctx.token, ctx.svc.database()
-    epic = issues.issue(gh, token, epic_repo, epic_number)
+    epic_token = ctx.token_for_repo(epic_repo)
+    epic = issues.issue(gh, epic_token, epic_repo, epic_number)
     names = issues.label_names(epic)
     priority = next((name for name in ("P0", "P1", "P2", "P3") if name in names), "P1")
 
@@ -581,11 +587,11 @@ def file(ctx: Any, a: store.Action) -> dict[str, Any]:
         issues.add_labels(gh, token, ctx.repo, int(number), missing)
 
     _fence(ctx, a)
-    refs.add_sub_issue(gh, token, epic_repo, epic_number, child_id)
-    blockers = issues.blocked_by(gh, token, epic_repo, epic_number)
+    refs.add_sub_issue(gh, epic_token, epic_repo, epic_number, child_id)
+    blockers = issues.blocked_by(gh, epic_token, epic_repo, epic_number)
     if not any(int(item.get("id") or 0) == child_id for item in blockers):
         _fence(ctx, a)
-        issues.add_blocked_by(gh, token, epic_repo, epic_number, child_id)
+        issues.add_blocked_by(gh, epic_token, epic_repo, epic_number, child_id)
     try:
         _blocked_line(ctx, a, epic_repo, int(number))
         _card(ctx, a, int(number), priority)

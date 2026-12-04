@@ -174,6 +174,9 @@ def profile_text(
         str(control["full_name"]),
         f"profile/{name}.md",
         str(control["default_branch"]),
+        token=svc.apps["atc"]
+        .installation_token(installation_id, repository_ids=[int(control["id"])])
+        .token,
     )
     if text is None:
         return None

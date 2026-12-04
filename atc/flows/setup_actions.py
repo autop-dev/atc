@@ -120,13 +120,15 @@ def ensure_labels(ctx: Any, action: outbox.Action) -> dict[str, Any]:
 
 
 def _scaffold(ctx: Any) -> list[tuple[str, str, str]]:
-    manifest_text = queries.repo_file(
-        ctx.svc.apps,
-        ctx.svc.github,
-        ctx.installation.installation_id,
-        SCAFFOLD_REPO,
-        f"{SCAFFOLD_ROOT}/manifest.json",
-        SETUP_SCAFFOLD_REF,
+    # The pinned scaffold is public and outside the tenant's installation.
+    # Do not send tenant credentials to it or mint an installation-wide token.
+    manifest_text = ctx.svc.github.get_capped(
+        queries._contents_url(SCAFFOLD_REPO, f"{SCAFFOLD_ROOT}/manifest.json"),
+        what="GET public scaffold manifest",
+        bearer=None,
+        cap=SCAFFOLD_CAP,
+        params={"ref": SETUP_SCAFFOLD_REF},
+        accept="application/vnd.github.raw+json",
     )
     try:
         manifest = json.loads(manifest_text or "")
@@ -138,10 +140,7 @@ def _scaffold(ctx: Any) -> list[tuple[str, str, str]]:
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise GitHubError(400, "scaffold_hash") from None
 
-    token = (
-        ctx.svc.apps["atc"].installation_token(ctx.installation.installation_id).token
-    )
-    source = trees.read_tree(ctx.svc.github, token, SCAFFOLD_REPO, SETUP_SCAFFOLD_REF)
+    source = trees.read_tree(ctx.svc.github, None, SCAFFOLD_REPO, SETUP_SCAFFOLD_REF)
     entries = {entry["path"]: entry for entry in source["tree"]}
     copied = []
     for path, entry in files.items():
@@ -154,14 +153,13 @@ def _scaffold(ctx: Any) -> list[tuple[str, str, str]]:
         mode = source_entry.get("mode")
         if source_entry.get("type") != "blob" or mode not in {"100644", "100755"}:
             raise GitHubError(400, "scaffold_mode")
-        data = queries.repo_bytes(
-            ctx.svc.apps,
-            ctx.svc.github,
-            ctx.installation.installation_id,
-            SCAFFOLD_REPO,
-            f"{SCAFFOLD_ROOT}/{path}",
-            SETUP_SCAFFOLD_REF,
+        data = ctx.svc.github.get_capped(
+            queries._contents_url(SCAFFOLD_REPO, f"{SCAFFOLD_ROOT}/{path}"),
+            what="GET public scaffold file",
+            bearer=None,
             cap=SCAFFOLD_CAP,
+            params={"ref": SETUP_SCAFFOLD_REF},
+            accept="application/vnd.github.raw+json",
         )
         if data is None or hashlib.sha256(data).hexdigest() != digest:
             raise GitHubError(400, "scaffold_hash")
