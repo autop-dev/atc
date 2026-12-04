@@ -2,14 +2,14 @@ import re
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).parents[1]
 REGENERATION_COMMAND = (
     "pip-compile --generate-hashes --allow-unsafe "
     "--output-file requirements.lock requirements.txt"
 )
-REQUIREMENT_PATTERN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[([^]]+)\])?")
-LOCKED_PATTERN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[([^]]+)\])?==[^ \\]+")
+LOCKED_PATTERN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[([^]]+)\])?==([^ \\]+)")
 HASH_PATTERN = re.compile(r"--hash=sha256:[0-9a-f]{64}(?:\s|$)")
 
 
@@ -23,16 +23,17 @@ def _normalise_requirement(name: str, extras: str | None) -> str:
     return f"{normalised_name}[{','.join(normalised_extras)}]"
 
 
-def _requirement_names(path: Path) -> set[str]:
-    names = set()
+def _direct_requirements(path: Path) -> dict[str, Requirement]:
+    requirements = {}
     for raw_line in path.read_text().splitlines():
         line = raw_line.strip()
         if not line or line.startswith(("#", "-")):
             continue
-        match = REQUIREMENT_PATTERN.match(line)
-        assert match, f"cannot parse requirement in {path}: {raw_line}"
-        names.add(_normalise_requirement(match.group(1), match.group(2)))
-    return names
+        requirement = Requirement(line)
+        extras = ",".join(requirement.extras) or None
+        key = _normalise_requirement(requirement.name, extras)
+        requirements[key] = requirement
+    return requirements
 
 
 def _lock_entries(path: Path) -> dict[str, str]:
@@ -51,19 +52,28 @@ def _lock_entries(path: Path) -> dict[str, str]:
         match = LOCKED_PATTERN.match(current)
         assert match, f"lock entry is not pinned with ==: {current}"
         assert HASH_PATTERN.search(current), f"lock entry has no sha256 hash: {current}"
-        entries[_normalise_requirement(match.group(1), match.group(2))] = current
+        entries[_normalise_requirement(match.group(1), match.group(2))] = match.group(3)
         current = ""
     assert not current, f"unterminated lock entry: {current}"
     return entries
 
 
 def _assert_lock_matches_requirements(requirements: Path, lock: Path) -> None:
-    direct = _requirement_names(requirements)
+    direct = _direct_requirements(requirements)
     locked = _lock_entries(lock)
-    missing = sorted(direct - locked.keys())
+    missing = sorted(direct.keys() - locked.keys())
     assert not missing, (
         f"requirements.lock is missing {', '.join(missing)}; regenerate it with: "
         f"{REGENERATION_COMMAND}"
+    )
+    incompatible = [
+        f"{name}=={locked[name]} does not satisfy {requirement.specifier}"
+        for name, requirement in direct.items()
+        if locked[name] not in requirement.specifier
+    ]
+    assert not incompatible, (
+        f"requirements.lock has incompatible pins: {', '.join(incompatible)}; "
+        f"regenerate it with: {REGENERATION_COMMAND}"
     )
 
 
@@ -113,4 +123,20 @@ def test_unlocked_requirement_fails_with_regeneration_hint(tmp_path: Path) -> No
 
     message = str(error.value)
     assert "missing-package" in message
+    assert REGENERATION_COMMAND in message
+
+
+def test_incompatible_locked_version_fails_with_regeneration_hint(
+    tmp_path: Path,
+) -> None:
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("fastapi>=0.166\n")
+    lock = tmp_path / "requirements.lock"
+    lock.write_text("fastapi==0.165.1 \\\n    --hash=sha256:" + "a" * 64 + "\n")
+
+    with pytest.raises(AssertionError) as error:
+        _assert_lock_matches_requirements(requirements, lock)
+
+    message = str(error.value)
+    assert "fastapi==0.165.1 does not satisfy >=0.166" in message
     assert REGENERATION_COMMAND in message
