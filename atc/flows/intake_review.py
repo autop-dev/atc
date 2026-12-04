@@ -230,18 +230,21 @@ def dispatch_pr_rereview(w: Work, d: Delivery, pull: dict) -> None:
             w.note(f"PR #{number} not labeled autop/interactive")
             return
     previous = ""
+    expected = ""
     if sender == w.bots["coder"]:
         before = rc.commit_oid(d.payload.get("before"))
         after = rc.commit_oid(d.payload.get("after"))
         current = rc.commit_oid(str(head.get("sha") or ""))
         if before and after and after.lower() == current.lower():
             previous = before
+            expected = after
     _review_head(
         w,
         d,
         number,
         str(head.get("sha") or ""),
         round_cap_previous_head=previous,
+        round_cap_expected_head=expected,
     )
 
 
@@ -252,6 +255,7 @@ def _review_head(
     head_sha: str,
     *,
     round_cap_previous_head: str = "",
+    round_cap_expected_head: str = "",
 ) -> None:
     """The terminal gate, then review; C15 leaves CI to the merge stage."""
     dependency = review_wait.waiting_on(w, w.repo, number)
@@ -373,6 +377,7 @@ def _review_head(
             number,
             terminal_rearm=basis_rearm,
             round_cap_previous_head=round_cap_previous_head,
+            round_cap_expected_head=round_cap_expected_head,
         )
     except Rejected as exc:
         _review_refused(w, d, number, head_sha, str(exc), basis=basis)
@@ -391,6 +396,7 @@ def _build_review(
     *,
     terminal_rearm: bool = False,
     round_cap_previous_head: str = "",
+    round_cap_expected_head: str = "",
 ) -> JobRecord:
     from atc.flows import followups
 
@@ -404,6 +410,7 @@ def _build_review(
             "priority": "P1",
             "terminal_rearm": terminal_rearm,
             "round_cap_previous_head": round_cap_previous_head,
+            "round_cap_expected_head": round_cap_expected_head,
         },
     )
 

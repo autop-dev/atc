@@ -488,8 +488,7 @@ def _freshen(ctx, repo_id: int, repo: str, pr: dict) -> str | None:
         if not outbox.claim_current(ctx.svc.database(), ctx.action):
             reasons.append("branch-update-skipped:claim-lost")
         else:
-            pulls.update_branch(ctx.svc.github, token, repo, number, head)
-            review_rounds.record_base_update(
+            with review_rounds.pending_base_update(
                 ctx.svc.database(),
                 ctx.action.workspace_id,
                 ctx.action.project_id,
@@ -498,7 +497,8 @@ def _freshen(ctx, repo_id: int, repo: str, pr: dict) -> str | None:
                 before=head,
                 base_ref=base,
                 base_sha=base_sha,
-            )
+            ):
+                pulls.update_branch(ctx.svc.github, token, repo, number, head)
             reasons.append("branch-updated")
     except _NoCoder as exc:
         reasons.append(f"branch-update-skipped:{exc}")

@@ -238,6 +238,7 @@ def build_pr_review_job(
     arbitration_head: str = "",
     terminal_rearm: bool = False,
     round_cap_previous_head: str = "",
+    round_cap_expected_head: str = "",
 ) -> JobRecord:
     reads = Reads(svc, project, repo_id)
     config = projectconfig.for_project(project)
@@ -299,6 +300,7 @@ def build_pr_review_job(
                 count=count,
                 cap=cap,
                 previous_head=round_cap_previous_head,
+                expected_head=round_cap_expected_head,
                 current_head=sha,
                 pull=pull,
             )

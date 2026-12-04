@@ -1594,6 +1594,31 @@ def test_the_last_rounds_fix_gets_one_bounded_verification(world, api):
     ]
 
 
+def test_a_stale_last_fix_delivery_cannot_verify_a_newer_live_head(world, api):
+    previous, delivered, live = "b" * 40, MOVED, "f" * 40
+    fake = api.fake
+    fake.add_pull("acme/app", 12, sha=live)
+    fake.reviews[("acme/app", 12)] = [
+        _autop_review(1, "CHANGES_REQUESTED", SHA, "2026-01-01T00:00:00Z"),
+        _autop_review(2, "CHANGES_REQUESTED", previous, "2026-01-02T00:00:00Z"),
+    ]
+
+    send(
+        api,
+        "pull_request",
+        {
+            "action": "synchronize",
+            "before": previous,
+            "after": delivered,
+            "sender": {"login": "autop-coder[bot]"},
+            "pull_request": _pr(sha=delivered),
+        },
+    )
+
+    (stopped,) = jobs(api, "pr_review")
+    assert stopped["state"] == "needs_human"
+
+
 @pytest.mark.parametrize("plane_owned", [True, False])
 def test_only_a_plane_owned_clean_base_merge_passes_the_spent_cap(api, plane_owned):
     previous, merged, base_sha = "b" * 40, MOVED, "0" * 40

@@ -5,6 +5,8 @@ one, green checks from an older base read CLEAN (web#243 merged after
 web#242 and left main red). The plane compares the base itself and has
 GitHub merge the base into the head, as Autop Coder, before it merges."""
 
+import threading
+
 import pytest
 
 from atc.flows import review_rounds, targetmerge
@@ -60,6 +62,94 @@ def test_a_head_behind_its_base_is_updated_as_coder_not_merged(ready, ctx):  # n
             review_rounds.base_update_key("acme/app", PR),
         )
     assert evidence == {"before": SHA, "base_ref": "main", "base_sha": "0" * 40}
+
+
+def test_the_update_webhook_waits_for_its_provenance(ready, ctx, monkeypatch):  # noqa: F811
+    world = ready
+    fake = world.api.fake
+    merged = "e" * 40
+    bot = f"{ctx.svc.apps['reviewer'].slug}[bot]"
+    fake.reviews[("acme/app", PR)] = [
+        {
+            "id": 1,
+            "state": "CHANGES_REQUESTED",
+            "body": "first",
+            "commit_id": "a" * 40,
+            "user": {"login": bot},
+        },
+        {
+            "id": 2,
+            "state": "CHANGES_REQUESTED",
+            "body": "second",
+            "commit_id": "b" * 40,
+            "user": {"login": bot},
+        },
+        {
+            "id": 3,
+            "state": "APPROVED",
+            "body": "",
+            "commit_id": SHA,
+            "user": {"login": bot},
+        },
+    ]
+    fake.behind[("acme/app", SHA)] = 1
+    original_update = pulls.update_branch
+    original_read = review_rounds._base_update
+    read_started = threading.Event()
+    delivered = []
+
+    def observe_read(*args):
+        read_started.set()
+        return original_read(*args)
+
+    def deliver():
+        delivered.append(
+            world.api.webhook(
+                "atc",
+                "pull_request",
+                {
+                    "action": "synchronize",
+                    "before": SHA,
+                    "after": merged,
+                    "sender": {"login": "autop-coder[bot]"},
+                    "repository": {
+                        "id": APP["id"],
+                        "full_name": "acme/app",
+                        "default_branch": "main",
+                    },
+                    "pull_request": fake.pulls[("acme/app", PR)],
+                },
+                delivery="base-update-race",
+            )
+        )
+
+    def update_and_deliver(*args, **kwargs):
+        original_update(*args, **kwargs)
+        fake.pulls[("acme/app", PR)]["head"]["sha"] = merged
+        fake.commits[("acme/app", merged)] = {
+            "sha": merged,
+            "parents": [{"sha": SHA}, {"sha": "0" * 40}],
+        }
+        thread = threading.Thread(target=deliver)
+        thread.start()
+        assert read_started.wait(5)
+        update_and_deliver.thread = thread
+
+    monkeypatch.setattr(review_rounds, "_base_update", observe_read)
+    monkeypatch.setattr(pulls, "update_branch", update_and_deliver)
+
+    assert consider(ctx) == "wait:behind,branch-updated"
+    update_and_deliver.thread.join(5)
+    assert not update_and_deliver.thread.is_alive()
+    assert len(delivered) == 1 and delivered[0].status_code == 200
+    with world.api.db.transaction() as conn:
+        (job,) = conn.execute(
+            "SELECT state, packet FROM jobs WHERE kind = 'pr_review'"
+        ).fetchall()
+    assert (job["state"], job["packet"]["pr"]["head_sha"]) == ("queued", merged)
+    assert {label["name"] for label in fake.pulls[("acme/app", PR)]["labels"]} == {
+        "autop"
+    }
 
 
 def test_an_unknown_base_comparison_never_merges(ready, ctx, monkeypatch):  # noqa: F811

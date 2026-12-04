@@ -16,6 +16,7 @@ conflict-fix push or an unrelated Coder commit cannot inherit the approval.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 from atc.flows import review_context as rc
@@ -48,11 +49,50 @@ def record_base_update(
     event.  The record is written immediately after that answer and is useful
     only with the exact parent proof checked by :func:`cap_exception`.
     """
+    with pending_base_update(
+        database,
+        workspace_id,
+        project_id,
+        repo,
+        number,
+        before=before,
+        base_ref=base_ref,
+        base_sha=base_sha,
+    ):
+        pass
+
+
+def _lock_base_update(conn, workspace_id: str, project_id: str, repo: str, number: int):
+    key = f"{workspace_id}:{project_id}:{base_update_key(repo, number)}"
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+
+
+@contextmanager
+def pending_base_update(
+    database,
+    workspace_id: str,
+    project_id: str,
+    repo: str,
+    number: int,
+    *,
+    before: str,
+    base_ref: str,
+    base_sha: str,
+):
+    """Fence one accepted update request until its provenance is durable.
+
+    A synchronize webhook may arrive before GitHub answers ``update-branch``.
+    Its cap check takes the same transaction lock and therefore waits until
+    the accepted request and its evidence have committed.
+    """
     before = rc.commit_oid(before).lower()
     base_sha = rc.commit_oid(base_sha).lower()
     if not before or not base_ref or not base_sha:
+        yield
         return
     with database.transaction() as conn:
+        _lock_base_update(conn, workspace_id, project_id, repo, number)
+        yield
         counters.set_evidence(
             conn,
             workspace_id,
@@ -95,6 +135,7 @@ def _latest_review(
 
 def _base_update(database, workspace_id: str, project_id: str, repo: str, number: int):
     with database.transaction() as conn:
+        _lock_base_update(conn, workspace_id, project_id, repo, number)
         return counters.evidence(
             conn, workspace_id, project_id, base_update_key(repo, number)
         )
@@ -114,13 +155,15 @@ def cap_exception(
     count: int,
     cap: int,
     previous_head: str,
+    expected_head: str,
     current_head: str,
     pull: Mapping[str, Any],
 ) -> str | None:
     """Return the one bounded cap exception proven for this synchronization."""
     previous = rc.commit_oid(previous_head).lower()
+    expected = rc.commit_oid(expected_head).lower()
     current = rc.commit_oid(current_head).lower()
-    if not previous or not current or previous == current:
+    if not previous or not expected or current != expected or previous == current:
         return None
     latest = _latest_review(reviews, reviewer_bot)
     if latest is None or latest[1] != previous:
