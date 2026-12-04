@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from typing import Any, NoReturn
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
 
@@ -31,6 +31,20 @@ class GitHubError(RuntimeError):
 
 class GitHubUnavailable(GitHubError):
     """GitHub could not be reached or answered 5xx; callers fail closed."""
+
+
+class GitHubRefused(GitHubError):
+    """The client refused an unsafe request before contacting GitHub."""
+
+    def __init__(self, what: str):
+        RuntimeError.__init__(self, f"GitHub request refused for {what}")
+        self.status = 0
+
+
+def _refuse_dot_segments(url: str, what: str) -> None:
+    path = urlsplit(url).path
+    if any(unquote(segment) in {".", ".."} for segment in path.split("/")):
+        raise GitHubRefused(what)
 
 
 def _throttled(response: httpx.Response) -> bool:
@@ -114,6 +128,7 @@ class GitHubClient:
         if bearer is not None:
             headers["Authorization"] = f"Bearer {bearer}"
         full = url if url.startswith("http") else f"{self.api_url}{url}"
+        _refuse_dot_segments(full, what)
         if params is not None:
             full, params = _merge_query(full, params)
         try:
@@ -152,9 +167,11 @@ class GitHubClient:
             "Authorization": f"Bearer {bearer}",
         }
         body = bytearray()
+        full = f"{self.api_url}{url}"
+        _refuse_dot_segments(full, what)
         try:
             with self._http.stream(
-                "GET", f"{self.api_url}{url}", headers=headers, params=params
+                "GET", full, headers=headers, params=params
             ) as response:
                 if response.status_code == 200:
                     # Identity was asked for; a compressed body is refused
