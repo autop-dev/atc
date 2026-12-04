@@ -734,7 +734,9 @@ gcloud config set project <project-id>
 ~/.config/autop/bin/atc-diag sha          # wrapper: gcloud compute ssh --tunnel-through-iap … --command "<verb> <args>"
 ```
 
-- **Check**: `atc-diag sha` prints the running commit; `atc-diag job
+- **Check**: `atc-diag sha` prints the running commit; `atc-diag mem` shows
+  RAM, swap and major faults per service (a service swapping near its limit
+  is the memory alarm, deploy/README.md); `atc-diag job
   <uuid>` prints JSON; `gcloud compute ssh … --command id` (as the account)
   answers `atc-diag: unknown verb`; `--command "logs; id"` is refused;
   an interactive `gcloud compute ssh` gets no shell.

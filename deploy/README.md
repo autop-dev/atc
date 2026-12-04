@@ -1,6 +1,7 @@
 # Deploying `api.autop.dev`
 
-Target at alpha (decision D-D): one Google Compute Engine `e2-micro` in
+Target at alpha (decision D-D): one Google Compute Engine VM (planned as
+`e2-micro`, resized to `e2-small` and running as one) in
 `us-central1` (Always Free tier), Debian 12, Docker Engine + Compose plugin.
 Main CI automatically updates the existing VM after all gates pass (D90;
 [`CI.md`](CI.md)). Provisioning, DNS, bucket and GitHub App changes remain
@@ -11,17 +12,25 @@ operator actions; see [`RUNBOOK.md`](RUNBOOK.md).
 | Service | Image | Role | Memory limit |
 |---|---|---|---|
 | `caddy` | `caddy:2`, pinned by digest in `compose.yml` | TLS (ACME), HSTS, body limits (25 MiB `/webhooks/*`, 4 MB elsewhere), readiness-gated proxy, JSON access log without query strings (D25) | 128 MB |
-| `atc` | `autop/atc:$ATC_TAG` (this repo's Dockerfile, built on the VM) | `python -m atc.serve`: uvicorn, one worker, JSON logs, no access log; read-only root FS, no capabilities | 320 MB |
+| `atc` | `autop/atc:$ATC_TAG` (this repo's Dockerfile, built on the VM) | `python -m atc.serve`: uvicorn, one worker, JSON logs, no access log; read-only root FS, no capabilities | 640 MB, no swap |
 | `migrate` | same image | one-shot `python -m atc.db.migrate`; `atc` starts only after it exits 0 | 192 MB |
-| `postgres` | `postgres:17`, pinned by digest in `compose.yml` | `scram-sha-256`, `shared_buffers=128MB`, 40 connections; **never published** | 320 MB |
+| `postgres` | `postgres:17`, pinned by digest in `compose.yml` | `scram-sha-256`, `shared_buffers=128MB`, 40 connections; **never published** | 512 MB |
 | `backup` | `autop/atc-backup:$ATC_TAG` (`deploy/backup/`) | daily `pg_dump \| age -r <recipient>` → Cloud Storage at `ATC_BACKUP_AT` UTC | 160 MB |
 
 Limits are ceilings, not reservations. Measured resident use in the local
 rehearsal (idle, after checks): atc ≈ 59 MB, postgres ≈ 84 MB, caddy ≈ 16 MB,
-backup ≈ 1 MB. Plus Docker and Debian, the micro's 1 GB holds this with room;
-the 1 GB swap file is a safety net. **Upgrade trigger**: sustained swap use or
-PostgreSQL connection errors under normal load → resize to `e2-small`, then
-`e2-medium` (stop, change machine type, start; nothing in Compose changes).
+backup ≈ 1 MB; in production after a day, atc ≈ 520 MB and postgres at its
+old 320 MB limit. The limits are sized for the e2-small's 2 GB with Docker
+and Debian. `atc` has no swap allowance (`memswap_limit` equals `mem_limit`):
+with Docker's default it thrashed inside its own cgroup while the host had
+free RAM, stalling every request (2026-12-04); at its limit it is now killed
+and restarted instead. `atc-diag mem` (RUNBOOK.md) shows RAM, swap and major
+page faults per service. **Upgrade trigger**: a service near its limit or
+swapping in `atc-diag mem` → raise limits with the VM (`e2-medium`: stop,
+change machine type, start, then the limits here).
+`release.sh` never recreates PostgreSQL, so a new `postgres` limit or setting
+applies only after `docker compose … --profile prod up -d --no-deps postgres`
+by the operator (a short outage).
 Workers and pool grow together: `ATC_WEB_CONCURRENCY` × `ATC_DB_POOL_SIZE`
 (default 10) must stay under PostgreSQL's 40 connections minus 2 (migrate,
 backup); long-poll claims hold a pooled connection only while they query.
