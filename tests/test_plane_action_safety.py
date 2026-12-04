@@ -1,6 +1,9 @@
 """Security backstops at the plane-action execution boundary."""
 
+import pytest
+
 from atc import actions
+from atc.github.client import GitHubRefused
 from atc.store import actions as outbox
 from tests.conftest import requires_db
 from tests.world import APP, World
@@ -81,3 +84,19 @@ def test_unbound_action_keeps_installation_token(api):
     before = len(api.fake.minted)
     assert actions._Context(api.app.state.services, _action(world, repo_id=None)).token
     assert api.fake.minted[before:] == [{"installation_id": 8810}]
+
+
+def test_cross_repository_token_uses_org_repository_identity(api):
+    from tests.world import CONTROL
+
+    world = World(api)
+    ctx = actions._Context(api.app.state.services, _action(world, repo_id=APP["id"]))
+    api.app.state.services.apps["atc"].forget(8810)
+    before = len(api.fake.minted)
+    assert ctx.token_for_repo("ACME/CONTROL")
+    assert api.fake.minted[before:] == [
+        {"installation_id": 8810, "repository_ids": [CONTROL["id"]]}
+    ]
+    with pytest.raises(GitHubRefused):
+        ctx.token_for_repo("other/control")
+    assert len(api.fake.minted) == before + 1

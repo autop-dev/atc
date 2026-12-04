@@ -101,6 +101,8 @@ class FakeGitHub(
 ):
     def __init__(self) -> None:
         self.down = False
+        self.enforce_repository_scope = False
+        self.token_repositories: dict[str, list[int] | None] = {}
         self.runner_version: str | None = "0.2.3"
         self.index_body: bytes | None = None
         self.index_requests = 0
@@ -662,6 +664,7 @@ class FakeGitHub(
         body = json.loads(request.content) if request.content else {}
         token = f"ghs_{installation_id}_{next(self._n)}"
         self.inst_tokens[token] = installation_id
+        self.token_repositories[token] = body.get("repository_ids")
         self.token_permissions[token] = dict(body.get("permissions") or {})
         self.minted.append({"installation_id": installation_id, **body})
         expires = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
@@ -804,7 +807,7 @@ class FakeGitHub(
                     text += "corrupt\n"
                 return httpx.Response(200, content=text.encode())
             return httpx.Response(404)
-        if inst is None or inst.account["login"] != parts[2]:
+        if self._authorised(bearer, repo) is None:
             return httpx.Response(404, json={"message": "Not Found"})
         if len(parts) == 4:
             return httpx.Response(
@@ -973,6 +976,16 @@ class FakeGitHub(
     def _authorised(self, bearer: str | None, repo: str) -> Installation | None:
         inst = self._installation_for(bearer)
         if inst is None or inst.account["login"] != repo.split("/")[0]:
+            return None
+        scope = self.token_repositories.get(bearer or "")
+        if (
+            self.enforce_repository_scope
+            and scope is not None
+            and not any(
+                r["full_name"].lower() == repo.lower() and r["id"] in scope
+                for r in inst.repos
+            )
+        ):
             return None
         return inst
 

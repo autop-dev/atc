@@ -140,7 +140,7 @@ from atc.flows import (
 )
 from atc.github import board, issues, pulls
 from atc.github.board import BoardError
-from atc.github.client import GitHubError, GitHubUnavailable
+from atc.github.client import GitHubError, GitHubRefused, GitHubUnavailable
 from atc.services import Services
 from atc.store import WorkspaceStore, intake
 from atc.store import actions as store
@@ -291,6 +291,28 @@ class _Context:
         self.control_repo_id = int(project["control_repo_id"])
         self.bot = f"{svc.apps['atc'].slug}[bot]"
 
+    def token_for_repo(self, repo: str) -> str:
+        """Scope each cross-repository operation to its own organisation repo.
+
+        Callers retain their project/write guards. Dependency reads may also
+        name other installed repositories in this organisation.
+        """
+        with self.svc.database().transaction() as conn:
+            row = conn.execute(
+                "SELECT id FROM github_repos "
+                "WHERE lower(full_name) = lower(%s) AND account_id = %s",
+                (repo, self.account_id),
+            ).fetchone()
+        if row is None:
+            raise GitHubRefused("repository outside the action's organisation")
+        return (
+            self.svc.apps["atc"]
+            .installation_token(
+                self.installation.installation_id, repository_ids=[int(row["id"])]
+            )
+            .token
+        )
+
     @property
     def token(self) -> str:
         repository_ids = (
@@ -364,7 +386,9 @@ def _ready(ctx: _Context, a: store.Action) -> dict[str, Any]:
     # A `hold_issue` row's holds were read by `execute` just before this
     # handler; its native link is still re-proved below (spec 007).
     for issue in [] if a.payload.get("hold_issue") else linked:
-        held = implementation_hold.check(ctx.svc.github, ctx.token, ctx.repo, issue)
+        held = implementation_hold.check(
+            ctx.svc.github, ctx.token_for_repo, ctx.repo, issue
+        )
         if held:
             raise _Skip(held)
     if pull.get("state") != "open":
@@ -758,7 +782,7 @@ def _card(ctx: _Context, a: store.Action) -> dict[str, Any]:
                 raise _Skip("PR is not ready at the pre-reviewed head")
         # A `hold_issue` card was guarded by `execute` just before this.
         if not p.get("hold_issue") and implementation_hold.check(
-            ctx.svc.github, token, ctx.repo, a.number
+            ctx.svc.github, ctx.token_for_repo, ctx.repo, a.number
         ):
             p = {**p, "to": "Blocked"}
     guard = p.get("timeout_handoff")
@@ -959,7 +983,7 @@ def _retro_file(ctx: _Context, a: store.Action) -> dict[str, Any]:
     repo = str(p["repo"])
     if control is None or control["full_name"].lower() != repo.lower():
         raise _Skip("retro proposals are filed into the project's control repo only")
-    token, gh = ctx.token, ctx.svc.github
+    token, gh = ctx.token_for_repo(repo), ctx.svc.github
     for name, color, description in RETRO_LABELS:
         issues.ensure_label(gh, token, repo, name, color, description)
     marker = f"<!-- retro-fp: {p['fingerprint']} -->"
@@ -1399,7 +1423,9 @@ def execute(svc: Services, action: store.Action) -> str:
             comment_recovery.guard_action(svc, action)
             hold_issue = action.payload.get("hold_issue")
             if hold_issue:
-                implement_holds.guard(svc.github, ctx.token, ctx.repo, hold_issue)
+                implement_holds.guard(
+                    svc.github, ctx.token_for_repo, ctx.repo, hold_issue
+                )
             result = handler(ctx, action)
     except (_Skip, pr_linkage.Refused) as exc:
         if action.kind == "comment_advance":
@@ -1439,6 +1465,11 @@ def execute(svc: Services, action: store.Action) -> str:
             db, action, "failed", error=str(exc), retry_in=30 * action.attempts
         )
         return "pending" if action.attempts < store.MAX_ATTEMPTS else "failed"
+    except GitHubRefused as exc:
+        store.finish(
+            db, action, "failed", error=str(exc), then=gave_up, isolated=isolated
+        )
+        return "failed"
     except GitHubUnavailable as exc:
         if action.kind == "comment_advance":
             store.defer(db, action, str(exc), 30)

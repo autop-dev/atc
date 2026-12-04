@@ -102,6 +102,7 @@ def _landed(w, sid: str, state: str = "open", labels=("autop", "P1")) -> None:
 def test_a_confirmed_proposal_is_filed_in_order_once(chat):
     w, _, store, _, _ = chat
     fake = w.api.fake
+    fake.enforce_repository_scope = True
     session = _confirm(chat)
     sid = session.id
     w.run_actions()

@@ -18,6 +18,8 @@ bound are escalated under `UNVERIFIED_POLICY`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from atc.flows import implementation_hold
 from atc.github.client import GitHubClient
 from atc.store.actions import Action, Planned
@@ -78,7 +80,9 @@ class Held(Exception):
         self.confirmed = reason != implementation_hold.UNKNOWN
 
 
-def guard(gh: GitHubClient, token: str, repo: str, issue: object) -> None:
+def guard(
+    gh: GitHubClient, token: str | Callable[[str], str], repo: str, issue: object
+) -> None:
     """Raise `Held` unless the worked issue is readably free of holds. An
     action without a `hold_issue` is not an implement publication."""
     if not issue:

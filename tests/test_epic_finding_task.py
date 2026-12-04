@@ -345,7 +345,7 @@ def test_a_failed_restoration_preserves_the_human_body_across_retries(
     calls = 0
     ctx = SimpleNamespace(
         repo="acme/web",
-        token="unused",
+        token_for_repo=lambda repo: "unused",
         svc=SimpleNamespace(github=fake, database=lambda: None),
     )
 

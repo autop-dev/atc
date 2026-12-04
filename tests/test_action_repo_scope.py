@@ -1,0 +1,219 @@
+"""Cross-repository action effects with GitHub enforcing minted token scopes.
+
+Only persistence is stubbed here; requests, App token minting and handlers run
+against the HTTP fake. The full filing/outbox path also has PostgreSQL coverage.
+"""
+
+from contextlib import nullcontext
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from atc import actions, authoring_actions, orphans
+from atc.flows import epic_routing, implementation_hold
+from atc.github import issues
+from atc.github.apps import GitHubApps
+from atc.github.client import GitHubClient, GitHubError, GitHubRefused
+from atc.store import actions as outbox
+from tests import harness
+from tests.fakegithub import API, PRIVATE_KEYS, WEB, FakeGitHub
+from tests.world import ACME, APP, CONTROL
+
+
+@pytest.fixture
+def scoped(monkeypatch):
+    fake = FakeGitHub()
+    fake.enforce_repository_scope = True
+    fake.add_installation(8810, "atc", ACME, [APP, CONTROL])
+    gh = GitHubClient(api_url=API, web_url=WEB, transport=fake.transport())
+    apps = GitHubApps.from_settings(
+        harness.settings(None).apps, gh, private_keys=PRIVATE_KEYS
+    )
+
+    def execute(_sql, params):
+        repo, account = params
+        row = next(
+            (r for r in (APP, CONTROL) if r["full_name"].lower() == repo.lower()), None
+        )
+        return SimpleNamespace(fetchone=lambda: row if account == ACME["id"] else None)
+
+    db = SimpleNamespace(
+        transaction=lambda: nullcontext(SimpleNamespace(execute=execute))
+    )
+    svc = SimpleNamespace(github=gh, apps=apps, database=lambda: db)
+    action = outbox.Action(
+        id=1,
+        workspace_id="workspace",
+        project_id="project",
+        job_id=None,
+        kind="label",
+        repo_id=APP["id"],
+        number=7,
+        payload={},
+        attempts=1,
+        result={},
+        reconcile=False,
+    )
+    ctx = object.__new__(actions._Context)
+    ctx.svc, ctx.action, ctx.repo = svc, action, APP["full_name"]
+    ctx.account_id, ctx.control_repo_id = ACME["id"], CONTROL["id"]
+    ctx.installation = SimpleNamespace(installation_id=8810)
+    ctx.bot = "autop-atc[bot]"
+    monkeypatch.setattr(actions, "_Context", lambda *_: ctx)
+    monkeypatch.setattr(outbox, "claim_current", lambda *_a, **_k: True)
+    finish = Mock()
+    monkeypatch.setattr(outbox, "finish", finish)
+    for repo, number in (("acme/app", 7), ("acme/control", 1), ("acme/control", 8)):
+        fake.issues[repo, number] = {
+            "id": 9000 + number,
+            "number": number,
+            "body": "",
+            "state": "open",
+            "labels": [],
+            "user": {"login": ctx.bot},
+        }
+    yield SimpleNamespace(fake=fake, ctx=ctx, action=action, finish=finish)
+    gh.close()
+
+
+def test_authoring_links_use_parent_and_blocker_repository_tokens(scoped, monkeypatch):
+    w = scoped
+    a = replace(
+        w.action,
+        kind="authoring_link",
+        payload={"parent": 0, "blocked_by": ["acme/control#8"]},
+    )
+    w.action = w.ctx.action = a
+    session = SimpleNamespace(filing={"items": {"0": {"issue": "acme/control#1"}}})
+    monkeypatch.setitem(
+        actions.HANDLERS,
+        a.kind,
+        lambda ctx, a: {
+            "links": authoring_actions._links(ctx, a, session, ctx.repo, 7)
+        },
+    )
+    # This fake would reject the original child-repository token at the parent.
+    with pytest.raises(GitHubError):
+        issues.issue(w.ctx.svc.github, w.ctx.token, "acme/control", 1)
+    assert actions.execute(w.ctx.svc, a) == "done"
+    assert w.fake.subs["acme/control", 1] == [{"id": 9007}]
+    assert w.fake.dependencies["acme/app", 7] == [{"id": 9008}]
+    assert {tuple(m["repository_ids"]) for m in w.fake.minted} == {
+        (APP["id"],),
+        (CONTROL["id"],),
+    }
+    assert [(w["what"], w["repo"]) for w in w.fake.writes] == [
+        ("sub_issue", "acme/control"),
+        ("blocked_by", "acme/app"),
+    ]
+
+
+@pytest.mark.parametrize("state", ["open", "closed", "unreadable"])
+def test_publication_rechecks_private_cross_repo_dependency(scoped, state):
+    w = scoped
+    w.action.payload.update(hold_issue=7, labels=["autop"])
+    w.fake.issues["acme/app", 7]["body"] = "Blocked-by: acme/control#8"
+    w.fake.issues["acme/control", 8]["state"] = state
+    if state == "unreadable":
+        del w.fake.issues["acme/control", 8]
+    expected = {"open": "failed", "closed": "done", "unreadable": "pending"}[state]
+    assert actions.execute(w.ctx.svc, w.action) == expected
+    assert bool(w.fake.writes) == (state == "closed")
+    if state == "open":
+        assert (
+            w.finish.call_args.kwargs["error"]
+            == "open implementation dependency acme/control#8"
+        )
+    if state == "unreadable":
+        assert w.finish.call_args.kwargs["error"] == implementation_hold.UNKNOWN
+    assert {tuple(m["repository_ids"]) for m in w.fake.minted} == {
+        (APP["id"],),
+        (CONTROL["id"],),
+    }
+
+
+def test_foreign_dependency_never_mints_or_reads_foreign_repository(scoped):
+    w = scoped
+    w.action.payload.update(hold_issue=7, labels=["autop"])
+    w.fake.issues["acme/app", 7]["body"] = "Blocked-by: other/private#8"
+    assert actions.execute(w.ctx.svc, w.action) == "pending"
+    assert w.fake.writes == []
+    assert w.fake.minted == [{"installation_id": 8810, "repository_ids": [APP["id"]]}]
+
+
+@pytest.mark.parametrize("repo", ["other/private", "acme/unknown"])
+def test_repository_token_resolution_fails_closed(scoped, repo):
+    with pytest.raises(GitHubRefused):
+        scoped.ctx.token_for_repo(repo)
+    assert scoped.fake.minted == []
+    assert scoped.fake.requests == []
+
+
+def test_orphan_search_can_reuse_another_repository_task(scoped, monkeypatch):
+    monkeypatch.setattr(
+        orphans, "_project_repos", lambda _ctx: ["acme/app", "acme/control"]
+    )
+    scoped.fake.issues["acme/control", 8].update(
+        body="<!-- task -->", labels=[{"name": "human-task"}]
+    )
+    assert orphans._find_task(scoped.ctx, "<!-- task -->") == {
+        "repo": "acme/control",
+        "number": 8,
+        "id": 9008,
+    }
+
+
+def test_epic_ancestry_reads_each_repository_with_its_own_token(scoped):
+    scoped.fake.parents["acme/app", 7] = {
+        "number": 1,
+        "repository_url": f"{API}/repos/acme/control",
+        "body": "Epic",
+    }
+    scoped.fake.parents["acme/control", 1] = {
+        "number": 8,
+        "repository_url": f"{API}/repos/acme/control",
+        "body": "Root epic",
+    }
+    root = epic_routing.root_parent(
+        scoped.ctx.svc.github,
+        scoped.ctx.token_for_repo,
+        "acme/app",
+        7,
+        {"acme/app", "acme/control"},
+    )
+    assert root["ref"] == "acme/control#8"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["authoring_branch", "setup_labels", "status", "audit_file", "rerun_failed_ci"],
+)
+@pytest.mark.parametrize("segment", ["..", "%2e", "%2E%2e"])
+def test_execution_refuses_unsafe_requests_without_retry(
+    scoped, monkeypatch, kind, segment
+):
+    w = scoped
+    w.action = w.ctx.action = replace(w.action, kind=kind)
+
+    def unsafe(ctx, _action):
+        return ctx.svc.github.request(
+            "GET",
+            f"/repos/acme/app/{segment}/secret",
+            bearer="unused",
+            what="GET unsafe action fixture",
+        )
+
+    monkeypatch.setitem(actions.HANDLERS, kind, unsafe)
+    assert actions.execute(w.ctx.svc, w.action) == "failed"
+    assert w.fake.requests == []
+    assert w.fake.minted == []
+    assert w.finish.call_args.args[2] == "failed"
+    assert (
+        w.finish.call_args.kwargs["error"]
+        == "GitHub request refused for GET unsafe action fixture"
+    )
+    assert "retry_in" not in w.finish.call_args.kwargs
+    assert w.finish.call_args.kwargs["isolated"] == (kind == "audit_file")
+    assert bool(w.finish.call_args.kwargs["then"]) == (kind == "rerun_failed_ci")

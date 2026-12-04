@@ -81,7 +81,7 @@ def _find_task(ctx, marker: str) -> dict[str, Any] | None:
     for repo in [ctx.repo, *[r for r in _project_repos(ctx) if r != ctx.repo]]:
         listed = ctx.svc.github.paginate_list(
             f"/repos/{repo}/issues?state=open&labels=human-task",
-            bearer=ctx.token,
+            bearer=ctx.token_for_repo(repo),
             what="GET /repos/{repo}/issues?labels=human-task",
         )
         for item in listed:
@@ -100,7 +100,10 @@ def _task(ctx, a: store.Action) -> dict[str, Any]:
     if pointer is not None:
         try:
             current = issues.issue(
-                ctx.svc.github, ctx.token, pointer["repo"], pointer["number"]
+                ctx.svc.github,
+                ctx.token_for_repo(pointer["repo"]),
+                pointer["repo"],
+                pointer["number"],
             )
             if current.get("state") == "open":
                 return pointer
