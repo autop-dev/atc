@@ -14,7 +14,7 @@ import httpx
 import pytest
 from psycopg.types.json import Jsonb
 
-from atc import actions
+from atc import actions, verdicts
 from atc.api import runner_v1
 from atc.flows import epic_findings, review_rounds
 from atc.flows import review_context as rc
@@ -1529,9 +1529,13 @@ def _autop_review(review_id, state, commit, submitted_at):
     }
 
 
-def test_the_last_rounds_fix_gets_one_bounded_verification(world, api):
-    """The cap admits the answer to round two, but not an answer to round three."""
-    previous, verified, moved_again = "b" * 40, MOVED, "f" * 40
+@pytest.mark.parametrize("result", ["blocking", "approval", "superseded", "wait"])
+@pytest.mark.parametrize("post_state", ["normal", "posted", "posting"])
+def test_the_last_rounds_fix_gets_one_bounded_verification(
+    world, api, result, post_state
+):
+    """A blocking verification hands off at settlement, without another push."""
+    previous, verified = "b" * 40, MOVED
     fake = api.fake
     fake.add_pull("acme/app", 12, sha=verified)
     fake.reviews[("acme/app", 12)] = [
@@ -1572,26 +1576,101 @@ def test_the_last_rounds_fix_gets_one_bounded_verification(world, api):
         "start": previous,
         "files": ["fixed.py"],
     }
+    assert verification["packet"]["review_round_exception"] == review_rounds.LAST_FIX
+    claimed = world.runner.claim().json()["job"]
+    assert claimed is not None
+    assert "review_round_exception" not in claimed["packet"]
+    findings = "- [BLOCKING] fixed.py:1 — still broken (spec: none)"
+    if result == "superseded":
+        fake.pulls[("acme/app", 12)]["head"]["sha"] = "f" * 40
+    elif result == "wait":
+        fake.add_pull("acme/app", 13, sha=SHA)
+        findings = "- [BLOCKING] [WAITS-ON #13] dependency must merge first"
+    outcome = {
+        "verdict": {
+            "repo": "acme/app",
+            "pr": 12,
+            "head_sha": verified,
+            "verdict": "APPROVE" if result == "approval" else "REQUEST_CHANGES",
+            "findings": "" if result == "approval" else findings,
+            "range_start": previous,
+            "oversized": [],
+        }
+    }
 
-    fake.reviews[("acme/app", 12)].append(
-        _autop_review(3, "CHANGES_REQUESTED", verified, "2026-01-03T00:00:00Z")
-    )
-    fake.pulls[("acme/app", 12)]["head"]["sha"] = moved_again
-    send(
-        api,
-        "pull_request",
-        {
-            "action": "synchronize",
-            "before": verified,
-            "after": moved_again,
-            "sender": {"login": "autop-coder[bot]"},
-            "pull_request": _pr(sha=moved_again),
-        },
-    )
-    assert [(job["state"], job["packet"]["pr"]["head_sha"]) for job in jobs(api)] == [
-        ("queued", verified),
-        ("needs_human", moved_again),
-    ]
+    def feedback():
+        send(
+            api,
+            "pull_request_review",
+            {
+                "action": "submitted",
+                "pull_request": _pr(sha=verified),
+                "review": fake.reviews[("acme/app", 12)][-1],
+            },
+        )
+        assert jobs(api, "address_review") == []
+
+    if post_state != "normal":
+        # A webhook can arrive after GitHub accepts the post but before the
+        # lease settles. Exercise both a saved post and an ambiguous post's
+        # marker reconciliation; neither may start an automatic repair.
+        with api.db.transaction() as conn:
+            runner_id = conn.execute(
+                "SELECT runner_id FROM attempts WHERE id = %s",
+                (claimed["attempt_id"],),
+            ).fetchone()["runner_id"]
+        posted_outcome, detail = verdicts.process(
+            api.app.state.services,
+            world.workspace_id,
+            str(runner_id),
+            claimed["job_id"],
+            claimed["attempt_id"],
+            claimed["epoch"],
+            "succeeded",
+            outcome,
+        )
+        assert posted_outcome == "succeeded" and detail["posted"]["state"] == "posted"
+        feedback()
+        if post_state == "posting":
+            api.db.execute(
+                "UPDATE review_posts SET state = 'posting', verdict = NULL, "
+                "detail = '{}'::jsonb WHERE job_id = %s",
+                (claimed["job_id"],),
+            )
+
+    response = world.report(claimed, outcome)
+    expected = "needs_human" if result == "blocking" else "succeeded"
+    assert response.status_code == 200, response.text
+    assert response.json()["job_state"] == expected
+    assert jobs(api)[0]["state"] == expected
+    assert len(fake.reviews[("acme/app", 12)]) == 3
+    feedback()
+    assert len(jobs(api)) == 1
+    if result == "blocking":
+        assert {"name": "needs-human"} in fake.pulls[("acme/app", 12)]["labels"]
+        assert (
+            "bounded verification still requests changes"
+            in fake.comments[("acme/app", 12)][-1]["body"]
+        )
+        assert world.statuses(verified)[-1]["state"] == "failure"
+        with api.db.transaction() as conn:
+            assert counters.evidence(
+                conn, world.workspace_id, world.project, "prreview-terminal:acme/app#12"
+            ) == {"head": verified, "base_ref": "main", "merge_base": merge_base}
+        # A replay preserves the same hand-off and does not post again.
+        before = len(world.actions())
+        assert world.report(claimed, outcome).json() == response.json()
+        assert len(world.actions()) == before
+    else:
+        assert {"name": "needs-human"} not in fake.pulls[("acme/app", 12)]["labels"]
+        with api.db.transaction() as conn:
+            assert not counters.evidence(
+                conn, world.workspace_id, world.project, "prreview-terminal:acme/app#12"
+            )
+            if result == "wait":
+                assert counters.evidence(
+                    conn, world.workspace_id, world.project, "prreview-wait:acme/app#12"
+                ) == {"on": 13}
 
 
 def test_a_stale_last_fix_delivery_cannot_verify_a_newer_live_head(world, api):

@@ -6,10 +6,10 @@ receiver-proven transitions get one real review past it:
 * the Coder pushed once in answer to the last allowed request-changes review;
 * the merge pass asked GitHub to cleanly merge the base into an approved head.
 
-The first exception is available only at exactly the configured cap.  A
-blocking verification therefore increments the observed count past the cap
-and cannot open another exception.  The second is tied to the merge pass's
-workspace-scoped record and to the resulting commit's exact two parents, so a
+The first exception is available only at exactly the configured cap. Its
+blocking verdict hands off at settlement and cannot trigger another repair.
+The second is tied to the merge pass's workspace-scoped record and to the
+resulting commit's exact two parents, so a
 conflict-fix push or an unrelated Coder commit cannot inherit the approval.
 """
 
@@ -26,6 +26,71 @@ from atc.store import counters
 
 LAST_FIX = "last-review-fix"
 CLEAN_BASE_MERGE = "clean-base-merge"
+VERIFICATION_HOLD = "review rounds exhausted — needs a human"
+
+
+def is_verification_feedback(
+    conn, workspace_id: str, project_id: str, repo_id: int, number: int, body: str
+) -> bool:
+    """Fence trusted Reviewer feedback even before its post has settled.
+
+    The plane's job marker binds the feedback to the durable verification
+    boundary. A later forced review has its own job and remains independent.
+    """
+    if "<!-- autop-verdict job=" not in body:
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM jobs WHERE workspace_id = %s AND project_id = %s "
+            "AND repo_id = %s AND packet->'pr'->>'number' = %s AND kind = 'pr_review' "
+            "AND packet->>'review_round_exception' = %s "
+            "AND substring(%s from "
+            "'<!-- autop-verdict job=([0-9a-f-]{36}) -->[[:space:]]*$') = id::text "
+            "LIMIT 1",
+            (workspace_id, project_id, repo_id, str(number), LAST_FIX, body),
+        ).fetchone()
+        is not None
+    )
+
+
+def hand_off_verification(conn, plan, job) -> bool:
+    """Settle a blocking final verification using the plane's saved verdict."""
+    if job.packet.get("review_round_exception") != LAST_FIX:
+        return False
+    posted = conn.execute(
+        "SELECT verdict, detail FROM review_posts "
+        "WHERE workspace_id = %s AND job_id = %s AND state = 'posted'",
+        (job.workspace_id, job.id),
+    ).fetchone()
+    if posted is None or posted["verdict"] != "REQUEST_CHANGES":
+        return False
+    detail = posted["detail"] or {}
+    if detail.get("superseded") or detail.get("waits_on"):
+        return False
+    sha = job.packet["pr"]["head_sha"]
+    continuity = job.packet.get("continuity") or {}
+    counters.set_evidence(
+        conn,
+        job.workspace_id,
+        job.project_id,
+        f"prreview-terminal:{job.repo}#{job.number}",
+        {
+            "head": sha,
+            "base_ref": continuity.get("base_ref"),
+            "merge_base": continuity.get("merge_base"),
+        },
+    )
+    plan.escalate(
+        "pr",
+        "pr-review-round-cap",
+        "PR-review round policy: the bounded verification still requests changes. "
+        "Automation will not start another repair; inspect the existing review "
+        "thread and request a deliberate re-review when a human has resolved "
+        "the loop.",
+        designated_reviewer=True,
+    )
+    plan.status("pr_review", "failure", VERIFICATION_HOLD, sha=sha)
+    return True
 
 
 def base_update_key(repo: str, number: int) -> str:

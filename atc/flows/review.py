@@ -280,12 +280,12 @@ def build_pr_review_job(
     if files is None:
         raise Rejected("could not enumerate changed files — no verdict")
     reviews = pulls.reviews(gh, token, reads.repo, number)
+    exception = None
     if not forced and not terminal_rearm:
         # An unknown count fails closed for automatic reviews; the escalation
         # that labels needs-human is a phase-4 intake action.
         count = rc.reviewer_review_count(reviews, reads.bots["reviewer"])
         cap = config.limits["reviewer_rounds"]
-        exception = None
         if count >= cap and round_cap_previous_head:
             exception = review_rounds.cap_exception(
                 database=svc.database(),
@@ -377,6 +377,9 @@ def build_pr_review_job(
         "continuity": rc.continuity_wire(continuity),
         "approval_gate": gate,
     }
+    if exception == review_rounds.LAST_FIX:
+        # Plane-only: settlement must enforce the boundary without another push.
+        packet["review_round_exception"] = exception
     if spec:
         # Not gated (`protocol.REVIEW_SPEC`): an older runner ignores it and
         # reviews from the anchor.
