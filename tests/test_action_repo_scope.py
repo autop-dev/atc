@@ -12,14 +12,20 @@ from unittest.mock import Mock
 import pytest
 
 from atc import actions, authoring_actions, human_followup_task, orphans
-from atc.flows import epic_routing, implementation_hold
+from atc.flows import (
+    declared_gates,
+    epic_routing,
+    gatedecl,
+    implementation_hold,
+    targetmerge,
+)
 from atc.github import issues
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient, GitHubError, GitHubRefused
 from atc.store import actions as outbox
 from tests import harness
 from tests.fakegithub import API, PRIVATE_KEYS, WEB, FakeGitHub
-from tests.world import ACME, APP, CONTROL
+from tests.world import ACME, APP, CONTROL, SHA
 
 
 @pytest.fixture
@@ -76,6 +82,41 @@ def scoped(monkeypatch):
         }
     yield SimpleNamespace(fake=fake, ctx=ctx, action=action, finish=finish)
     gh.close()
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_merge_execution_keeps_every_token_mint_repository_scoped(
+    scoped, monkeypatch, declared
+):
+    w = scoped
+    w.action = w.ctx.action = replace(w.action, kind="merge_consider")
+    w.ctx.config = {"automerge": {"target": [{"base": "main"}]}}
+    w.fake.add_pull(w.ctx.repo, w.action.number, sha=SHA, draft=True)
+    if declared:
+        w.fake.files[w.ctx.repo, "main", gatedecl.PATH] = (
+            'version = 1\n[[gate]]\nname = "lint"\nrun = "lint"\n'
+            '[[gate]]\nname = "coverage"\nrun = "pytest"\n'
+            'where = "ci"\nci_check = "coverage"\n'
+        )
+    # No epic parent or persisted holds; retain the real executor, merge
+    # policy, declaration helpers and HTTP requests, including token minting.
+    monkeypatch.setattr(epic_routing, "_parents", lambda *_: [])
+    for name in (
+        "_deploy_gate_pending",
+        "_findings_gate_pending",
+        "_release_order_pending",
+    ):
+        monkeypatch.setattr(targetmerge, name, lambda *_: False)
+    monkeypatch.setattr(declared_gates, "clear_passed_hold", lambda *_: False)
+    monkeypatch.setattr(targetmerge, "_record", Mock())
+
+    assert actions.execute(w.ctx.svc, w.action) == "done"
+    decision = w.finish.call_args.kwargs["result"]["decision"]
+    assert decision.startswith("wait:") and "draft" in decision
+    assert ("declared-check-missing:coverage" in decision) == declared
+    assert w.fake.content_reads == [(w.ctx.repo, "main", gatedecl.PATH)]
+    assert w.fake.minted == [{"installation_id": 8810, "repository_ids": [APP["id"]]}]
+    assert w.fake.writes == []
 
 
 def test_authoring_links_use_parent_and_blocker_repository_tokens(scoped, monkeypatch):

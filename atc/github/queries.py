@@ -212,9 +212,12 @@ def repo_file(
     repo: str,
     path: str,
     ref: str,
+    *,
+    token: str | None = None,
 ) -> str | None:
     """Raw file contents at an exact ref, or None when absent/unreadable."""
-    token = apps["atc"].installation_token(atc_installation_id).token
+    if token is None:
+        token = apps["atc"].installation_token(atc_installation_id).token
     try:
         response = client.request(
             "GET",
