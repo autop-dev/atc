@@ -519,9 +519,10 @@ GitHub logins may create a tenant; anyone else who signs in is recorded in the
 already have a tenant keep signing in regardless of the list. GitHub variables
 cannot be empty, so a closed signup lists at least the operator's login.
 The normal admission route is the console's `/admin/waitlist` page, available
-only to the platform administrator `<operator-login>`. `ATC_SIGNUP_ALLOWLIST` remains the
-bootstrap for that administrator and a **RESTRICTED** manual fallback; changing
-it redeploys production.
+only to the platform administrator with GitHub user id `14872445`, regardless
+of that account's current login. `ATC_SIGNUP_ALLOWLIST` remains the bootstrap
+for that administrator and a **RESTRICTED** manual fallback; changing it
+redeploys production.
 
 ```sh
 # Who is waiting (oldest first), on the VM:

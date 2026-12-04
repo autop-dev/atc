@@ -474,7 +474,9 @@ def _summary_lock(ctx: Any, job_id: str):
 def _ensure(ctx: Any, repo: str, labels: list[str]) -> None:
     for name in labels:
         color, description = AUDIT_LABELS[name]
-        issues.ensure_label(ctx.svc.github, ctx.token, repo, name, color, description)
+        issues.ensure_label(
+            ctx.svc.github, ctx.token_for_repo(repo), repo, name, color, description
+        )
 
 
 def _control_name(ctx: Any) -> str:
@@ -552,7 +554,9 @@ def file_finding(ctx: Any, a: outbox.Action) -> dict[str, Any]:
         source = _known_repo(ctx, str(finding.get("repo")))
         if source is not None:  # a finding redirected when planned
             candidates.setdefault(*source)
-        control_private, _branch = contents.live_repo(gh, token, control)
+        control_private, _branch = contents.live_repo(
+            gh, ctx.token_for_repo(control), control
+        )
         if not control_private:
             _note_withheld(ctx, a)
             raise _Skip("the control repository is public now: S1/S2 are withheld")
@@ -581,10 +585,13 @@ def _file_once(
     looked for in `others` too (the target's wins a tie)."""
     from atc.actions import _Skip
 
-    gh, token = ctx.svc.github, ctx.token
+    gh, token = ctx.svc.github, ctx.token_for_repo(target)
     job_id = str(p["job_id"])
     fingerprint = str(finding["fingerprint"])
-    seen = {repo: _audit_issues(gh, token, repo) for repo in (target, *others)}
+    seen = {
+        repo: _audit_issues(gh, ctx.token_for_repo(repo), repo)
+        for repo in (target, *others)
+    }
     for repo, found in seen.items():
         mine = _this_run(found, fingerprint, job_id)
         if mine is not None:

@@ -38,6 +38,7 @@ from typing import Any
 
 from atc import projectconfig
 from atc.flows import ci_rerun
+from atc.flows import review_context as rc
 from atc.projectconfig import policy
 from atc.redact import redact_text
 from atc.store import actions as outbox
@@ -120,6 +121,26 @@ class Plan:
         self.job = job
         self.step = step
         self.items: list[outbox.Planned] = []
+        self.status_rejections: list[str] = []
+
+    def status_oid(self, value: Any, field: str) -> str:
+        """Validate one runner-reported status target without normalising it."""
+        raw = value if isinstance(value, str) else ""
+        oid = rc.commit_oid(raw)
+        if raw and oid != raw:
+            note = f"status sha rejected: {field}"
+            if note not in self.status_rejections:
+                self.status_rejections.append(note)
+            return ""
+        return oid
+
+    def settle_note(self, note: str | None) -> str | None:
+        rejected = "; ".join(self.status_rejections)
+        if not rejected:
+            return note
+        room = 120 - len(rejected) - 2
+        prefix = (note or "")[: max(0, room)]
+        return f"{prefix}; {rejected}" if prefix else rejected[:120]
 
     def add(
         self,
@@ -150,6 +171,7 @@ class Plan:
         description: str,
         *,
         sha: str = "",
+        sha_field: str = "sha",
         number: int | None = None,
         only_if_failing: bool = False,
         rerun_fence: dict[str, Any] | None = None,
@@ -158,8 +180,12 @@ class Plan:
         claim_covered: list[str] | None = None,
         rerun_fenced: dict[str, str] | None = None,
     ):
-        # No sha: the executor reports on the PR's current head.
+        # No sha: the executor reports on the PR's current head. A rejected
+        # sha follows that same path, but its value never enters the outbox.
         extra: dict[str, Any] = {"only_if_failing": True} if only_if_failing else {}
+        status_sha = self.status_oid(sha, sha_field)
+        if not sha or status_sha:
+            extra["sha"] = status_sha
         if rerun_fence is not None:
             extra["rerun_fence"] = rerun_fence  # `ci_rerun.status_fence`
         if claim_attempt:
@@ -177,9 +203,9 @@ class Plan:
             kind=kind,
             state=state,
             description=(description or "")[:140],
-            sha=sha,
             **extra,
         )
+        return status_sha
 
     def escalate(
         self,
@@ -457,13 +483,15 @@ def settle(
         _resolve_claim_status(
             conn, plan, job, attempt_id, "cancelled", "cancelled by operator", detail
         )
+        note = plan.settle_note("cancelled by operator")
         plan.flush(conn)
-        return "cancelled", "cancelled by operator"
+        return "cancelled", note
     if outcome == "abandoned":
         # Only an abandon that used the last attempt reaches here.
         state, note = _abandons_exhausted(plan, job, detail)
         provider_auth.clear(conn, job)  # FR-018: a non-fault ending
         _resolve_claim_status(conn, plan, job, attempt_id, state, note, detail)
+        note = plan.settle_note(note)
         plan.flush(conn)
         return state, note
     if fault is not None:
@@ -475,6 +503,7 @@ def settle(
             credential_recovery.observe(conn, job, attempt_id, detail, "", state)
         if state in TERMINAL_JOB_STATES:
             _resolve_claim_status(conn, plan, job, attempt_id, state, note, detail)
+        note = plan.settle_note(note)
         plan.flush(conn)
         return state, note
     handler = SETTLERS.get(job.kind)
@@ -502,6 +531,7 @@ def settle(
         state, note = _unhandled(conn, plan, job, outcome, detail, state, note)
     if state in TERMINAL_JOB_STATES:
         _resolve_claim_status(conn, plan, job, attempt_id, state, note, detail)
+    note = plan.settle_note(note)
     plan.flush(conn)
     return state, note
 
@@ -603,7 +633,7 @@ def _resolve_claim_status(
             posted = [plan.items[i].payload for i in own]
             if posted:
                 ending, note = posted[-1]["state"], posted[-1]["description"]
-            covered = [p["sha"] for p in posted if p["sha"]]
+            covered = [p.get("sha", "") for p in posted if p.get("sha")]
             for claimed in _claimed_attempts(conn, job, attempt_id):
                 _claim_ending(
                     plan,
@@ -618,13 +648,13 @@ def _resolve_claim_status(
     if not current or str(current).lower() == built.lower():
         for i in own:
             item = plan.items[i]
-            if not item.payload["sha"]:
+            if not item.payload.get("sha"):
                 payload = {**item.payload, "sha": built}
                 plan.items[i] = dataclasses.replace(item, payload=payload)
     posted = [plan.items[i].payload for i in own]
-    if any(p["sha"].lower() == built.lower() for p in posted):
+    if any(str(p.get("sha") or "").lower() == built.lower() for p in posted):
         return
-    pushed = [p for p in posted if p["sha"] and p["state"] in _ENDED]
+    pushed = [p for p in posted if p.get("sha") and p["state"] in _ENDED]
     if pushed:
         # FR-005: an outcome on a pushed head ends the built head alike.
         ending, note = pushed[-1]["state"], pushed[-1]["description"]

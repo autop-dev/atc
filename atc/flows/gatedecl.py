@@ -142,9 +142,11 @@ def parse(text: str) -> Declaration | str:
     return declaration
 
 
-def read(apps, client, inst: int, repo: str, base_ref: str) -> Declaration | None:
+def read(
+    apps, client, inst: int, repo: str, base_ref: str, *, token: str
+) -> Declaration | None:
     """Read a declaration at the base ref; an unavailable read propagates."""
-    text = queries.repo_file(apps, client, inst, repo, PATH, base_ref)
+    text = queries.repo_file(apps, client, inst, repo, PATH, base_ref, token=token)
     if text is None:
         return None
     result = parse(text)

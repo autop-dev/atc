@@ -37,7 +37,7 @@ from atc.flows import (
     rubric,
 )
 from atc.flows import review_context as rc
-from atc.github import pulls, queries
+from atc.github import pulls, queries, repo_auth
 from atc.github.client import GitHubError
 from atc.projectconfig import ProjectConfig
 from atc.services import Services
@@ -105,7 +105,14 @@ class Reads:
 
     @property
     def token(self) -> str:
-        return self.svc.apps["atc"].installation_token(self.installation_id).token
+        return (
+            self.svc.apps["atc"]
+            .installation_token(self.installation_id, repository_ids=[self.repo_id])
+            .token
+        )
+
+    def token_for_repo(self, repo: str) -> str:
+        return repo_auth.token_for_repo(self.svc, self.installation_id, repo)
 
     def pull(self, number: int) -> dict[str, Any]:
         try:
@@ -146,6 +153,7 @@ class Reads:
             self.repo,
             issues[0] if issues else fallback,
             control_repo_id=self.project.control_repo_id,
+            token=self.token,
         )
 
     def spec_block(
@@ -171,6 +179,7 @@ class Reads:
                 self.installation_id,
                 self.repo,
                 issues[0],
+                token=self.token,
             )
             body = str((issue or {}).get("body") or "")
             compliance = rubric.compliance_table(pr_body)
@@ -388,7 +397,13 @@ def build_pr_review_job(
         # A runner below 14 would approve past a gated finding (spec 018).
         packet["min_protocol"] = protocol.APPROVAL_GATE
     read_repos.add(
-        packet, svc, project, config, reads.repo, packet["pr"]["base"], token
+        packet,
+        svc,
+        project,
+        config,
+        reads.repo,
+        packet["pr"]["base"],
+        reads.token_for_repo,
     )
     key = f"pr_review:{repo_id}#{number}@{sha}"
     if forced:
@@ -505,7 +520,7 @@ def build_pre_review_job(
             # The existing timeout gate records a skipped job and its reason.
             break
         held = implementation_hold.check(
-            svc.github, reads.token, reads.repo, worked_issue
+            svc.github, reads.token_for_repo, reads.repo, worked_issue
         )
         if held:
             raise Rejected(held)
@@ -575,7 +590,13 @@ def build_pre_review_job(
     # record again, and a job it lets through must not run without its spec.
     implement.ship_spec(packet, spec)
     read_repos.add(
-        packet, svc, project, config, reads.repo, packet["pr"]["base"], reads.token
+        packet,
+        svc,
+        project,
+        config,
+        reads.repo,
+        packet["pr"]["base"],
+        reads.token_for_repo,
     )
     return JobRecord(
         id=str(uuid.uuid4()),

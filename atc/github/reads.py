@@ -13,6 +13,7 @@ GraphQL with the caller's installation token.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
@@ -150,7 +151,7 @@ def _readable_labels(labels: Any) -> bool:
 
 def root_epic(
     client: GitHubClient,
-    token: str,
+    token: str | Callable[[str], str],
     repo: str,
     issue: int,
     *,
@@ -172,7 +173,7 @@ def root_epic(
                 "GET",
                 f"/repos/{cur_repo}/issues/{int(cur_issue)}/parent",
                 what="GET /repos/{repo}/issues/{number}/parent",
-                bearer=token,
+                bearer=token(cur_repo) if callable(token) else token,
             ).json()
         except GitHubError as exc:
             if strict and exc.status != 404:

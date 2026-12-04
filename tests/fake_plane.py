@@ -611,6 +611,8 @@ class PlaneEndpoints:
         if method == "GET":
             return httpx.Response(200, json=[self._dependency(d) for d in deps])
         body = json.loads(request.content or b"{}")
+        if not self._issue_accessible(bearer, body["issue_id"]):
+            return httpx.Response(404)
         deps.append({"id": body["issue_id"]})
         self.writes.append(
             {

@@ -49,6 +49,8 @@ class RefEndpoints:
         heads = self.branch_heads
         if sub:
             child = {"id": int(body["sub_issue_id"])}
+            if not self._issue_accessible(bearer, child["id"]):
+                return httpx.Response(404)
             subs = self.subs.setdefault((repo, int(parts[5])), [])
             if child in subs:
                 return httpx.Response(422, json={"message": "already a sub-issue"})

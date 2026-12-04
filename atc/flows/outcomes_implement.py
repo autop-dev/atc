@@ -227,6 +227,7 @@ def _settle(
             "failure",
             "implementation blocked",
             sha=str(detail.get("head_sha") or ""),
+            sha_field="head_sha",
             number=pr or issue,
         )
         return "needs_human", str(run.get("result") or "implementation blocked")[:120]
@@ -421,6 +422,7 @@ def _published(plan: Plan, job: Job, pr: int, detail: Mapping[str, Any]) -> None
         "success",
         "PR opened",
         sha=str(detail.get("head_sha") or ""),
+        sha_field="head_sha",
         number=pr,
     )
     plan.add("label", "label", pr, labels=["autop"])

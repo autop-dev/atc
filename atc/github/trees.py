@@ -24,7 +24,9 @@ def _object(response: Any, what: str) -> dict[str, Any]:
     return value
 
 
-def read_tree(client: GitHubClient, token: str, repo: str, ref: str) -> dict[str, Any]:
+def read_tree(
+    client: GitHubClient, token: str | None, repo: str, ref: str
+) -> dict[str, Any]:
     """Read a complete recursive tree, including each entry's Git mode."""
     what = "GET /repos/{repo}/git/trees/{ref}"
     tree = _object(

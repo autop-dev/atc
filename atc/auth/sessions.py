@@ -56,6 +56,12 @@ def cookie_kwargs(settings: Settings, max_age: int) -> dict:
     }
 
 
+def delete_cookie_kwargs(settings: Settings) -> dict:
+    kwargs = cookie_kwargs(settings, 0)
+    del kwargs["max_age"]
+    return kwargs
+
+
 def csrf_token(settings: Settings, session_token: str) -> str:
     if not settings.session_secret:
         raise RuntimeError("ATC_SESSION_SECRET is not configured")

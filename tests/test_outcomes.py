@@ -1779,6 +1779,63 @@ def _implement(world):
     return world.job("implement", issue=7)
 
 
+def test_valid_head_sha_plans_one_status(impl, api):
+    api.fake.add_pull("acme/app", 21, sha=SHA, ref="feat/issue-7", draft=True)
+    job = _implement(impl)
+    outcome = {"run": run(True, pr="21"), "pr": 21, "head_sha": SHA}
+    assert impl.report(job, outcome).json()["job_state"] == "succeeded"
+    statuses = [a for a in impl.actions(job["job_id"]) if a["kind"] == "status"]
+    assert len(statuses) == 1
+    assert statuses[0]["payload"]["sha"] == SHA
+
+
+@pytest.mark.parametrize(
+    "value,accepted",
+    [
+        ("feature/head", False),
+        ("..", False),
+        ("%2e", False),
+        ("a" * 40 + " ", False),
+        ("a" * 12, False),
+        ("b" * 64, True),
+    ],
+)
+def test_invalid_status_sha_is_dropped_with_field_note(impl, api, value, accepted):
+    api.fake.add_pull("acme/app", 21, sha=SHA, ref="feat/issue-7", draft=True)
+    job = _implement(impl)
+    outcome = {"run": run(True, pr="21"), "pr": 21, "head_sha": value}
+    assert impl.report(job, outcome).json()["job_state"] == "succeeded"
+    (status,) = [a for a in impl.actions(job["job_id"]) if a["kind"] == "status"]
+    if accepted:
+        assert status["payload"]["sha"] == value
+        assert impl.state(job["job_id"])["note"] == "done"
+    else:
+        assert "sha" not in status["payload"]
+        assert impl.state(job["job_id"])["note"] == (
+            "done; status sha rejected: head_sha"
+        )
+
+
+def test_invalid_pushed_sha_is_dropped_with_its_field_note(mention):
+    job = _mention_job(mention)
+    invalid = "refs/heads/feature"
+    outcome = {
+        "run": run(True, pushed=True),
+        "sha": SHA,
+        "pushed": True,
+        "pushed_sha": invalid,
+    }
+    assert mention.report(job, outcome).json()["job_state"] == "succeeded"
+    assert all(
+        action["payload"].get("sha") != invalid
+        for action in mention.actions(job["job_id"])
+        if action["kind"] == "status"
+    )
+    assert mention.state(job["job_id"])["note"].endswith(
+        "status sha rejected: pushed_sha"
+    )
+
+
 def test_a_published_pr_is_ready_but_human_requests_wait_for_final_review(api):
     fake = api.fake
     fake.issues[("acme/app", 7)] = {"number": 7, "body": "x", "state": "open"}

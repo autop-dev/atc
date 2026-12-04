@@ -134,7 +134,7 @@ def find(ctx, repo: str, identity: str) -> dict[str, Any] | None:
     found = []
     for item in ctx.svc.github.paginate_list(
         f"/repos/{repo}/issues",
-        bearer=ctx.token,
+        bearer=ctx.token_for_repo(repo),
         what=what,
         params={"state": "all"},
     ):
@@ -376,7 +376,7 @@ def file(ctx, a: store.Action) -> dict[str, Any]:
         issues.add_labels(gh, token, ctx.repo, int(number), [n for n, _, _ in want])
     # Re-read on every attempt: a blocker removed since an earlier write
     # would otherwise stay missing.
-    epic = issues.issue(gh, token, epic_repo, epic_number)
+    epic = issues.issue(gh, ctx.token_for_repo(epic_repo), epic_repo, epic_number)
     blockers = issues.blocked_by(gh, token, ctx.repo, int(number))
     if not any(int(b.get("id") or 0) == int(epic["id"]) for b in blockers):
         _fence(db, a)

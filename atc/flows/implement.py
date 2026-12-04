@@ -26,13 +26,13 @@ from __future__ import annotations
 import posixpath
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from atc import projectconfig, protocol, routing
 from atc.db import Rejected
 from atc.flows import read_repos, spec_inputs
-from atc.github import queries
+from atc.github import queries, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.services import Services
 from atc.store import intake
@@ -100,6 +100,13 @@ def resolve_spec(
     m = SPEC_LINE_RE.search(body or "")
     if m is None:
         return None, ""
+    token = (
+        svc.apps["atc"]
+        .installation_token(installation_id, repository_ids=[control_repo_id])
+        .token
+        if control_repo_id is not None
+        else repo_auth.token_for_repo(svc, installation_id, control_repo)
+    )
     owner_repo = f"{m['owner']}/{m['repo']}" if m["owner"] is not None else None
     ref_line = (
         f"Spec: {control_repo}@{m['sha'].lower()}:{m['path']}#user-story-{m['story']}"
@@ -112,7 +119,7 @@ def resolve_spec(
             )
         try:
             named_repo_id = queries.repository_id(
-                svc.apps, svc.github, installation_id, owner_repo
+                svc.apps, svc.github, installation_id, owner_repo, token=token
             )
         except GitHubUnavailable:
             raise
@@ -140,6 +147,7 @@ def resolve_spec(
             control_repo,
             posixpath.join(feature_dir, name),
             sha,
+            token=token,
         )
         if name == "spec.md" and text is None:
             return None, f"{ref_line} is unreachable"
@@ -148,7 +156,13 @@ def resolve_spec(
         return {"ref_line": ref_line, "story": story, "files": files}, ""
     files["constitution.md"] = (
         queries.repo_file(
-            svc.apps, svc.github, installation_id, control_repo, CONSTITUTION_PATH, sha
+            svc.apps,
+            svc.github,
+            installation_id,
+            control_repo,
+            CONSTITUTION_PATH,
+            sha,
+            token=token,
         )
         or ""
     )
@@ -164,6 +178,7 @@ def resolve_spec(
                     posixpath.join(feature_dir, path),
                     sha,
                     cap,
+                    token=token,
                 )
             except GitHubUnavailable:
                 raise  # an outage is not a bad spec: refuse to build the job
@@ -193,6 +208,7 @@ def followup_spec(
     *,
     control_repo_id: int | None = None,
     body: str | None = None,
+    token: str | None = None,
 ) -> dict[str, Any] | None:
     """The `spec` a pre-review or repair job on the worked issue ships (control
     C39): implement's object, declared inputs included, resolved from the
@@ -205,7 +221,16 @@ def followup_spec(
     if body is None:
         if issue_number is None:
             return None
-        issue = queries.issue(svc.apps, svc.github, installation_id, repo, issue_number)
+        issue = queries.issue(
+            svc.apps,
+            svc.github,
+            installation_id,
+            repo,
+            issue_number,
+            token=token
+            if token is not None
+            else repo_auth.token_for_repo(svc, installation_id, repo),
+        )
         if not isinstance(issue, dict) or "pull_request" in issue:
             return None
         body = issue.get("body")
@@ -333,7 +358,12 @@ def _hold_labels(issue: dict[str, Any]) -> set[str] | None:
 
 
 def _refuse_held(
-    svc: Services, token: str, repo: str, number: int, issue: Any, allowed: set[str]
+    svc: Services,
+    token: str | Callable[[str], str],
+    repo: str,
+    number: int,
+    issue: Any,
+    allowed: set[str],
 ) -> None:
     """Refuse a fresh implement run of a held issue (control spec 026 US2):
     a hold label, a `human-task` root epic, or a hold that cannot be read
@@ -408,14 +438,20 @@ def build_job(
                 )
     control = _repo_name(svc, project.control_repo_id)
     try:
-        token = svc.apps["atc"].installation_token(installation_id).token
+        token = (
+            svc.apps["atc"]
+            .installation_token(installation_id, repository_ids=[repo_id])
+            .token
+        )
     except GitHubError:
         if recover is not None:
             raise
         # No token, no read: the holds are as unknown as on a failed read.
         raise _unverified(issue_number, "issue unreadable") from None
     try:
-        issue = queries.issue(svc.apps, svc.github, installation_id, repo, issue_number)
+        issue = queries.issue(
+            svc.apps, svc.github, installation_id, repo, issue_number, token=token
+        )
     except (GitHubUnavailable, ValueError):  # an outage or a body not JSON
         if recover is not None:
             raise
@@ -426,13 +462,20 @@ def build_job(
         raise Rejected(f"#{issue_number} is a pull request, not an issue")
     from atc.flows import epic_routing
 
+    def token_for_repo(name: str) -> str:
+        return (
+            token
+            if name.casefold() == repo.casefold()
+            else repo_auth.token_for_repo(svc, installation_id, name)
+        )
+
     allowed = epic_routing.project_repos(svc, project)
     if recover is None:
         # A recovery republishes a kept commit and re-checks holds there.
-        _refuse_held(svc, token, repo, issue_number, issue, allowed)
+        _refuse_held(svc, token_for_repo, repo, issue_number, issue, allowed)
     base, epic = epic_routing.resolve(
         svc.github,
-        token,
+        token_for_repo,
         repo,
         issue_number,
         allowed,
@@ -508,7 +551,7 @@ def build_job(
         packet["min_protocol"] = max(
             int(packet.get("min_protocol") or 0), protocol.EPIC_DIRECT
         )
-    read_repos.add(packet, svc, project, config, repo, base, token)
+    read_repos.add(packet, svc, project, config, repo, base, token_for_repo)
     return JobRecord(
         id=str(uuid.uuid4()),
         idempotency_key=f"implement:{repo_id}#{issue_number}",

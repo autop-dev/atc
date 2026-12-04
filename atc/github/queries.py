@@ -31,9 +31,12 @@ def repository_id(
     client: GitHubClient,
     atc_installation_id: int,
     repo: str,
+    *,
+    token: str | None = None,
 ) -> int | None:
     """The repository's stable GitHub id, without following a rename redirect."""
-    token = apps["atc"].installation_token(atc_installation_id).token
+    if token is None:
+        token = apps["atc"].installation_token(atc_installation_id).token
     what = "GET /repos/{owner}/{repo}"
     try:
         response = client.request(
@@ -189,9 +192,12 @@ def issue(
     atc_installation_id: int,
     repo: str,
     number: int,
+    *,
+    token: str | None = None,
 ) -> dict[str, Any] | None:
     """One issue (body, labels, state) read as the ATC App; None if unreadable."""
-    token = apps["atc"].installation_token(atc_installation_id).token
+    if token is None:
+        token = apps["atc"].installation_token(atc_installation_id).token
     try:
         return client.request(
             "GET",
@@ -212,9 +218,12 @@ def repo_file(
     repo: str,
     path: str,
     ref: str,
+    *,
+    token: str | None = None,
 ) -> str | None:
     """Raw file contents at an exact ref, or None when absent/unreadable."""
-    token = apps["atc"].installation_token(atc_installation_id).token
+    if token is None:
+        token = apps["atc"].installation_token(atc_installation_id).token
     try:
         response = client.request(
             "GET",
@@ -359,13 +368,16 @@ def repo_bytes(
     path: str,
     ref: str,
     cap: int,
+    *,
+    token: str | None = None,
 ) -> bytes | None:
     """Raw file bytes at an exact ref, at most `cap` + 1 of them (more means
     "over the cap"; the rest is never downloaded), or None only on a
     confirmed 404. Any other refusal raises: unreadable is never absent, and
     a rate limit (429, or a rate-limit 403) is `GitHubUnavailable` (try
     later), not a refusal of this file."""
-    token = apps["atc"].installation_token(atc_installation_id).token
+    if token is None:
+        token = apps["atc"].installation_token(atc_installation_id).token
     try:
         return client.get_capped(
             _contents_url(repo, path),

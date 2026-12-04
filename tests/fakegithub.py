@@ -101,6 +101,8 @@ class FakeGitHub(
 ):
     def __init__(self) -> None:
         self.down = False
+        self.enforce_repository_scope = False
+        self.token_repositories: dict[str, list[int] | None] = {}
         self.runner_version: str | None = "0.2.3"
         self.index_body: bytes | None = None
         self.index_requests = 0
@@ -674,6 +676,7 @@ class FakeGitHub(
         body = json.loads(request.content) if request.content else {}
         token = f"ghs_{installation_id}_{next(self._n)}"
         self.inst_tokens[token] = installation_id
+        self.token_repositories[token] = body.get("repository_ids")
         self.token_permissions[token] = dict(body.get("permissions") or {})
         self.minted.append({"installation_id": installation_id, **body})
         expires = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
@@ -786,12 +789,10 @@ class FakeGitHub(
     ) -> httpx.Response:
         """Issues and file contents, readable only with a token of an
         installation on the repo's own account."""
-        inst = self._installation_for(bearer)
         parts = path.split("/")
         repo = f"{parts[2]}/{parts[3]}"
         if (
-            inst is not None
-            and repo == "autop-dev/skills"
+            repo == "autop-dev/skills"
             and len(parts) >= 6
             and parts[4] == "contents"
             and url.params.get("ref") == SCAFFOLD_REF
@@ -816,7 +817,7 @@ class FakeGitHub(
                     text += "corrupt\n"
                 return httpx.Response(200, content=text.encode())
             return httpx.Response(404)
-        if inst is None or inst.account["login"] != parts[2]:
+        if self._authorised(bearer, repo) is None:
             return httpx.Response(404, json={"message": "Not Found"})
         if len(parts) == 4:
             return httpx.Response(
@@ -986,7 +987,25 @@ class FakeGitHub(
         inst = self._installation_for(bearer)
         if inst is None or inst.account["login"] != repo.split("/")[0]:
             return None
+        scope = self.token_repositories.get(bearer or "")
+        if (
+            self.enforce_repository_scope
+            and scope is not None
+            and not any(
+                r["full_name"].lower() == repo.lower() and r["id"] in scope
+                for r in inst.repos
+            )
+        ):
+            return None
         return inst
+
+    def _issue_accessible(self, bearer: str | None, issue_id: int) -> bool:
+        if not self.enforce_repository_scope:
+            return True
+        return any(
+            issue.get("id") == issue_id and self._authorised(bearer, repo) is not None
+            for (repo, _), issue in self.issues.items()
+        )
 
     def _pull_read(self, bearer: str | None, path: str, url: httpx.URL):
         parts = path.split("/")
