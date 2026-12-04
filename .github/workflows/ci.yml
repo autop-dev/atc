@@ -95,7 +95,8 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install -r requirements-dev.txt
       # No per-shard report: a partial term-missing would mislead. The xdist
       # header line carries this shard's collected item count.
       # Step env: a job's `env` cannot read the workflow's `env` context.
@@ -130,7 +131,8 @@ jobs:
           python-version: "3.13"
           cache: pip
       # The same coverage.py that wrote the shards' data.
-      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install -r requirements-dev.txt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: coverage-data-shard-*

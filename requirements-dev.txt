@@ -9,3 +9,6 @@ ruff==0.16.0
 # Coverage in CI (.coveragerc, scripts/coverage_gate.py). Pinned exactly for the
 # same reason as ruff: must equal PYTEST_COV_VERSION in .github/workflows/ci.yml.
 pytest-cov==7.1.0
+# Runtime lock generator. Keep exact so regenerating requirements.lock is
+# reproducible apart from dependency updates allowed by requirements.txt.
+pip-tools==7.7.0
