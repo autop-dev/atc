@@ -1049,9 +1049,13 @@ def test_no_token_for_a_paused_project_or_lost_ownership(runner_world):
     alice.patch(alice.ws(f"/projects/{project}"), json={"status": "paused"})
     r = runner.lease(packet, "token")
     assert r.status_code == 422 and "paused" in r.json()["detail"]
+    assert _minted(api) == []
     alice.patch(alice.ws(f"/projects/{project}"), json={"status": "active"})
     api.fake.set_role("acme", "alice", "member")
     alice.post(alice.ws(f"/orgs/{ACME['id']}/verify"))
+    # Resuming plans an audit with a scoped ATC token for its control-repo read.
+    # Measure only the denied publishing request after ownership is revoked.
+    api.fake.minted.clear()
     assert runner.lease(packet, "token").status_code == 422
     assert _minted(api) == []
 
