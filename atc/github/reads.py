@@ -20,6 +20,35 @@ from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
 
 STATUS_PREFIX = "Autop / "
 
+
+class HiddenParent(GitHubError):
+    def __init__(self) -> None:
+        super().__init__(404, "an issue parent that cannot be read")
+
+
+def parent_reference(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        raise GitHubError(200, "an unreadable issue payload")
+    value = payload.get("parent_issue_url")
+    if value is None:
+        return None
+    return value if isinstance(value, str) else ""
+
+
+def named_parent(client, token: str, repo: str, number: int, payload=None):
+    if payload is None:
+        try:
+            payload = client.request(
+                "GET",
+                f"/repos/{repo}/issues/{number}",
+                bearer=token,
+                what="GET /repos/{repo}/issues/{number}",
+            ).json()
+        except ValueError:
+            raise GitHubError(200, "an unreadable issue payload") from None
+    return parent_reference(payload)
+
+
 _ROLLUP = """
 query Rollup($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -157,6 +186,8 @@ def root_epic(
     *,
     strict: bool = False,
     within: set[str] | None = None,
+    relations: str | None = None,
+    payload: Any = None,
 ) -> dict[str, Any] | None:
     """The top-level parent of an issue (≤ 3 hops); None when it has no
     parent or a lookup fails (fail closed). `strict` keeps None for "no
@@ -166,16 +197,29 @@ def root_epic(
     unknown is not clear). `within`
     (casefolded full names) raises for a parent outside those repositories
     before anything of it is read."""
-    cur_repo, cur_issue, found = repo, issue, None
+    cur_repo, cur_issue, found, current = repo, issue, None, payload
     for _ in range(3):
         try:
             parent = client.request(
                 "GET",
                 f"/repos/{cur_repo}/issues/{int(cur_issue)}/parent",
                 what="GET /repos/{repo}/issues/{number}/parent",
-                bearer=token(cur_repo) if callable(token) else token,
+                bearer=(
+                    relations
+                    if relations is not None
+                    else token(cur_repo)
+                    if callable(token)
+                    else token
+                ),
             ).json()
         except GitHubError as exc:
+            if strict and exc.status == 404:
+                repo_token = token(cur_repo) if callable(token) else token
+                if (
+                    named_parent(client, repo_token, cur_repo, int(cur_issue), current)
+                    is not None
+                ):
+                    raise HiddenParent() from None
             if strict and exc.status != 404:
                 raise
             if isinstance(exc, GitHubUnavailable):
@@ -222,6 +266,7 @@ def root_epic(
             "state": str(parent.get("state") or "").lower(),
             "body": str(parent.get("body") or ""),
         }
+        current = parent
         cur_repo, cur_issue = parent_repo, number
     return found
 

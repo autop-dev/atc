@@ -18,6 +18,7 @@ from atc import (
     human_followup_task,
     orphans,
 )
+from atc.db import Rejected
 from atc.flows import (
     declared_gates,
     epic_routing,
@@ -25,7 +26,7 @@ from atc.flows import (
     implementation_hold,
     targetmerge,
 )
-from atc.github import issues, refs
+from atc.github import issues, refs, repo_auth
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient, GitHubError, GitHubRefused
 from atc.store import actions as outbox
@@ -297,7 +298,29 @@ def test_followup_recovery_finds_task_from_epic_repository_context(scoped):
     assert w.fake.writes == []
 
 
-def test_epic_ancestry_reads_each_repository_with_its_own_token(scoped):
+def _relationship(scoped):
+    return repo_auth.relationship_token(
+        scoped.ctx.svc, 8810, [APP["id"], CONTROL["id"]]
+    )
+
+
+def test_cross_repository_parent_is_hidden_from_a_single_repository_token(scoped):
+    scoped.fake.parents["acme/app", 7] = {
+        "number": 1,
+        "repository_url": f"{API}/repos/acme/control",
+        "body": "Epic",
+    }
+    with pytest.raises(Rejected, match="native parent exists but cannot be read"):
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            scoped.ctx.token_for_repo,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+        )
+
+
+def test_epic_ancestry_resolves_a_nested_cross_repository_root(scoped):
     scoped.fake.parents["acme/app", 7] = {
         "number": 1,
         "repository_url": f"{API}/repos/acme/control",
@@ -314,8 +337,131 @@ def test_epic_ancestry_reads_each_repository_with_its_own_token(scoped):
         "acme/app",
         7,
         {"acme/app", "acme/control"},
+        relations=_relationship(scoped),
     )
     assert root["ref"] == "acme/control#8"
+
+
+def test_relationship_credential_is_project_scoped_read_only_and_parent_only(scoped):
+    scoped.fake.parents["acme/app", 7] = {
+        "number": 1,
+        "repository_url": f"{API}/repos/acme/control",
+    }
+    relations = _relationship(scoped)
+    epic_routing.root_parent(
+        scoped.ctx.svc.github,
+        scoped.ctx.token_for_repo,
+        "acme/app",
+        7,
+        {"acme/app", "acme/control"},
+        relations=relations,
+    )
+    mint = next(m for m in scoped.fake.minted if m.get("permissions"))
+    assert mint == {
+        "installation_id": 8810,
+        "repository_ids": sorted([APP["id"], CONTROL["id"]]),
+        "permissions": {"issues": "read"},
+    }
+    used = [
+        (path, bearer)
+        for _, path, bearer in scoped.fake.request_bearers
+        if bearer == relations
+    ]
+    assert used and all(path.endswith("/parent") for path, _ in used)
+
+
+def test_caller_without_repository_tokens_mints_no_relationship_credential(scoped):
+    token = (
+        scoped.ctx.svc.apps["atc"]
+        .installation_token(8810, repository_ids=[APP["id"], CONTROL["id"]])
+        .token
+    )
+    scoped.fake.minted.clear()
+    assert (
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            token,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+            issue=scoped.fake.issues["acme/app", 7],
+        )
+        is None
+    )
+    assert scoped.fake.minted == []
+
+
+def test_hidden_parent_in_a_project_repository_is_refused(scoped):
+    issue = {"parent_issue_url": f"{API}/repos/acme/control/issues/1"}
+    with pytest.raises(Rejected, match="native parent exists but cannot be read"):
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            scoped.ctx.token_for_repo,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+            relations=_relationship(scoped),
+            issue=issue,
+        )
+
+
+def test_hidden_parent_outside_the_project_is_refused(scoped):
+    issue = {"parent_issue_url": f"{API}/repos/other/private/issues/1"}
+    with pytest.raises(Rejected, match="parent repository outside project"):
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            scoped.ctx.token_for_repo,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+            relations=_relationship(scoped),
+            issue=issue,
+        )
+
+
+def test_hidden_second_hop_does_not_shorten_the_chain(scoped):
+    scoped.fake.parents["acme/app", 7] = {
+        "number": 1,
+        "repository_url": f"{API}/repos/acme/control",
+        "parent_issue_url": f"{API}/repos/acme/control/issues/8",
+    }
+    with pytest.raises(Rejected, match="native parent exists but cannot be read"):
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            scoped.ctx.token_for_repo,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+            relations=_relationship(scoped),
+        )
+
+
+def test_issue_without_parent_reference_has_no_parent(scoped):
+    assert (
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            scoped.ctx.token_for_repo,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+            relations=_relationship(scoped),
+            issue={},
+        )
+        is None
+    )
+
+
+def test_malformed_parent_reference_is_refused(scoped):
+    with pytest.raises(Rejected, match="native parent exists but cannot be read"):
+        epic_routing.root_parent(
+            scoped.ctx.svc.github,
+            scoped.ctx.token_for_repo,
+            "acme/app",
+            7,
+            {"acme/app", "acme/control"},
+            relations=_relationship(scoped),
+            issue={"parent_issue_url": "not a GitHub issue URL"},
+        )
 
 
 @pytest.mark.parametrize(

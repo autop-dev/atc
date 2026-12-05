@@ -364,6 +364,7 @@ def _refuse_held(
     number: int,
     issue: Any,
     allowed: set[str],
+    relations: str | None = None,
 ) -> None:
     """Refuse a fresh implement run of a held issue (control spec 026 US2):
     a hold label, a `human-task` root epic, or a hold that cannot be read
@@ -383,8 +384,17 @@ def _refuse_held(
             )
     try:
         root = reads.root_epic(
-            svc.github, token, repo, number, strict=True, within=allowed
+            svc.github,
+            token,
+            repo,
+            number,
+            strict=True,
+            within=allowed,
+            relations=relations,
+            payload=issue,
         )
+    except reads.HiddenParent:
+        raise _unverified(number, "parent not readable") from None
     except GitHubError:
         raise _unverified(number, "parent lookup failed") from None
     if root is not None and "human-task" in root["labels"]:
@@ -470,9 +480,27 @@ def build_job(
         )
 
     allowed = epic_routing.project_repos(svc, project)
+    try:
+        relations = repo_auth.relationship_token(
+            svc,
+            installation_id,
+            [*project.repo_ids, project.control_repo_id],
+        )
+    except GitHubError:
+        if recover is not None:
+            raise
+        raise _unverified(issue_number, "parent lookup failed") from None
     if recover is None:
         # A recovery republishes a kept commit and re-checks holds there.
-        _refuse_held(svc, token_for_repo, repo, issue_number, issue, allowed)
+        _refuse_held(
+            svc,
+            token_for_repo,
+            repo,
+            issue_number,
+            issue,
+            allowed,
+            relations,
+        )
     base, epic = epic_routing.resolve(
         svc.github,
         token_for_repo,
@@ -482,6 +510,8 @@ def build_job(
         body=body or "",
         base=base,
         epic=epic,
+        relations=relations,
+        issue=issue,
     )
     spec, spec_error = (
         (None, "")

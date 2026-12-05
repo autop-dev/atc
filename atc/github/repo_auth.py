@@ -3,6 +3,22 @@
 from atc.github.client import GitHubRefused
 
 
+def relationship_token(svc, installation_id: int, repo_ids) -> str:
+    """A project-wide, issues-read-only credential for native relationships."""
+    ids = sorted(set(repo_ids))
+    if not ids:
+        raise GitHubRefused("relationship credential requires repositories")
+    return (
+        svc.apps["atc"]
+        .installation_token(
+            installation_id,
+            repository_ids=ids,
+            permissions={"issues": "read"},
+        )
+        .token
+    )
+
+
 def token_for_repo(svc, installation_id: int, repo: str) -> str:
     """Resolve identity within the installation's organisation, never globally.
 
