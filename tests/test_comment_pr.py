@@ -227,14 +227,16 @@ def test_unified_pr_code_refusals(unified, api):
     """S8.2/FR-007: fork, default head, hold and cap cannot buy repair."""
     world, project = unified
     cases = (
-        (13, 513, {"head_repo": "stranger/app"}),
-        (14, 514, {"ref": "main", "base": "production"}),
-        (15, 515, {"labels": ("needs-human",)}),
+        (13, 513, {"head_repo": "stranger/app"}, "policy_refused"),
+        (14, 514, {"ref": "main", "base": "production"}, "policy_refused"),
+        (15, 515, {"labels": ("needs-human",)}, "policy_hold_needs_human_pr"),
     )
     built = []
-    for number, source_id, options in cases:
+    for number, source_id, options, reason in cases:
         api.fake.add_pull(APP["full_name"], number, sha=SHA, **options)
-        built.append(_request(api, world, project, number=number, source_id=source_id))
+        built.append(
+            (_request(api, world, project, number=number, source_id=source_id), reason)
+        )
 
     api.fake.add_pull(APP["full_name"], 16, sha=SHA)
     _store, capped_request, capped_bound = _request(
@@ -249,8 +251,8 @@ def test_unified_pr_code_refusals(unified, api):
             (world.workspace_id, world.project, MAX_HUMAN_REVIEW_ATTEMPTS),
         )
 
-    for _store, request, bound in built:
-        assert bound.validation.reason in {"policy_refused", "policy_hold"}
+    for (_store, request, bound), reason in built:
+        assert bound.validation.reason == reason
         with pytest.raises(Rejected, match="not authorized"):
             _dispatch(api, project, request, bound)
 

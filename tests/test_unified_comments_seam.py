@@ -527,7 +527,11 @@ def test_unified_comments_adversarial(api):
 @pytest.mark.parametrize(
     ("hold", "reason", "text"),
     (
-        ("needs-human", "policy_hold", "held by its current project policy"),
+        (
+            "needs-human",
+            "policy_hold_needs_human_pr",
+            "held by its current project policy",
+        ),
         ("read", "access_denied", None),
     ),
     ids=["held-target", "read-only-author"],
@@ -568,6 +572,9 @@ def test_unified_guard_refusal_reply(api, hold, reason, text):
     assert len(replies()) == 1
     assert text in replies()[0]
     assert "No work was started" in replies()[0]
+    if hold == "needs-human":
+        assert "`@autop-reviewer <note>`" in replies()[0]
+        assert "`@autop-coder <request>`" in replies()[0]
     # A replayed delivery or another outbox pass never posts a second notice.
     _send(api, event, payload, f"seam-refusal-{reason}-replay")
     world.run_actions()

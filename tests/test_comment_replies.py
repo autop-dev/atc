@@ -249,6 +249,7 @@ _GUARD_REASONS = {
     "unsupported_request",
     "access_denied",
     "policy_hold",
+    "policy_hold_needs_human_pr",
     "policy_refused",
     "policy_unavailable",
     "target_changed",
@@ -276,6 +277,33 @@ def test_unified_refusal_unsupported_lists_operations():
     assert "does not support" in body
     assert "code, review, explain" in body
     assert "does not run arbitrary commands or scripts" in body
+
+
+def test_unified_refusal_needs_human_pr_lists_role_routes():
+    body = comment_replies.refusal(
+        _request(target_kind="pr"), "policy_hold_needs_human_pr"
+    ).payload["body"]
+
+    assert "`@autop-reviewer <note>`" in body
+    assert "`@autop-coder <request>`" in body
+
+
+@pytest.mark.parametrize(
+    ("target_kind", "reason"),
+    [
+        ("issue", "policy_hold_needs_human_pr"),
+        ("pr", "policy_hold"),
+    ],
+)
+def test_unified_refusal_omits_role_routes_when_mentions_are_not_known_safe(
+    target_kind, reason
+):
+    body = comment_replies.refusal(_request(target_kind=target_kind), reason).payload[
+        "body"
+    ]
+
+    assert "@autop-reviewer" not in body
+    assert "@autop-coder" not in body
 
 
 def test_unified_refusal_unknown_reason_names_only_a_bare_code():

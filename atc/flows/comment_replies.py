@@ -55,6 +55,15 @@ _SUPPORTED = (
     "commands or scripts and report their output; ask for coding work that "
     "runs them instead"
 )
+_POLICY_HOLD = (
+    "The target is held by its current project policy: a hold label such as "
+    "`needs-human`, an open blocker, a held parent, or an open project "
+    "incident. Clear the hold first."
+)
+_ROLE_ROUTE_HINT = (
+    " A write user can still request a review with `@autop-reviewer <note>` "
+    "or changes with `@autop-coder <request>`."
+)
 _REFUSALS = {
     "unsupported": (
         "Autop's interpreter read this request as an operation `@autop` does not "
@@ -72,11 +81,8 @@ _REFUSALS = {
         "Current repository write access could not be verified for the comment "
         "author. Only people with write access can start `@autop` work."
     ),
-    "policy_hold": (
-        "The target is held by its current project policy: a hold label such as "
-        "`needs-human`, an open blocker, a held parent, or an open project "
-        "incident. Clear the hold first."
-    ),
+    "policy_hold": _POLICY_HOLD,
+    "policy_hold_needs_human_pr": _POLICY_HOLD,
     "policy_refused": (
         "The requested work is not allowed by the target's current project policy."
     ),
@@ -258,6 +264,11 @@ def refusal(request: Mapping[str, Any], reason_code: str) -> Planned:
             f" (reason `{reason_code}`)" if _REASON_CODE.fullmatch(reason_code) else ""
         )
         text = f"Autop could not safely perform this request{code}."
+    if (
+        reason_code == "policy_hold_needs_human_pr"
+        and request.get("target_kind") == "pr"
+    ):
+        text += _ROLE_ROUTE_HINT
     text += " No work was started. Post a new self-contained `@autop` comment after resolving it."
     return intent(request, "refused", text)
 
