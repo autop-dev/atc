@@ -145,19 +145,7 @@ def _reconcile_installation_current(
     svc: Services, app: str, delivery: str, payload: dict[str, Any]
 ) -> str:
     """Apply current GitHub state for a recovered installation delivery."""
-    old = payload.get("installation") or {}
-    installation_id = int(old["id"])
-    current = queries.app_installation(svc.apps, svc.github, app, installation_id)
-    if current is None:
-        return _installation(svc, app, delivery, "deleted", {"installation": old})
-    action = "suspend" if current.get("suspended_at") else "created"
-    return _installation(
-        svc,
-        app,
-        delivery,
-        action,
-        {"installation": current},
-    )
+    return _installation(svc, app, delivery, None, payload, reconcile_current=True)
 
 
 def _record_only(
@@ -179,7 +167,13 @@ _READ_ATTEMPTS = 3
 
 
 def _installation(
-    svc: Services, app: str, delivery: str, action: str | None, payload: dict[str, Any]
+    svc: Services,
+    app: str,
+    delivery: str,
+    action: str | None,
+    payload: dict[str, Any],
+    *,
+    reconcile_current: bool = False,
 ) -> str:
     inst = payload.get("installation") or {}
     account = inst.get("account") or {}
@@ -189,13 +183,31 @@ def _installation(
         repos: list[dict[str, Any]] | None = None
         seen: dict[str, Any] | None = None
         selection: str | None = None
+        if reconcile_current:
+            # Fence the status read too, including suspended/deleted results.
+            # A conflict must repeat this read, not just the repository list.
+            seen = _installation_seen(svc, installation_id)
+            current = queries.app_installation(
+                svc.apps, svc.github, app, installation_id
+            )
+            inst = current if current is not None else payload["installation"]
+            account = inst.get("account") or {}
+            is_org = account.get("type") == "Organization"
+            action = (
+                "deleted"
+                if current is None
+                else "suspend"
+                if current.get("suspended_at")
+                else "created"
+            )
         if action in _INSTALL_ACTIVE and is_org:
             # The payload lists repos only for some actions and selections,
             # and its selection may predate a newer delivery; the API is the
             # authority for both. Read before the transaction opens, after
             # noting the installation's version and the instant the read
             # began (the fence the write compares with).
-            seen = _installation_seen(svc, installation_id)
+            if seen is None:
+                seen = _installation_seen(svc, installation_id)
             selection = _selection(svc, app, installation_id)
             repos = queries.installation_repositories(
                 svc.apps, svc.github, app, installation_id
@@ -272,7 +284,10 @@ def _write_installation(
             if (now["updated_at"] if now else None) != seen["updated_at"]:
                 raise _Superseded
         if action == "deleted":
-            intake.upsert_account(conn, account)
+            # A recovered 404 has only the original payload's account facts;
+            # they must not undo an organisation rename since that delivery.
+            if seen is None:
+                intake.upsert_account(conn, account)
             intake.set_installation_status(conn, installation_id, "deleted")
         elif action == "suspend":
             intake.set_installation_status(conn, installation_id, "suspended")

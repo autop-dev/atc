@@ -40,7 +40,7 @@ from collections.abc import Callable
 from typing import Any
 
 from atc import projectconfig
-from atc.db import Rejected
+from atc.db import Conflict, Rejected
 from atc.flows import autop_blocker, comment_intake, followups, issue_mention, prepare
 from atc.flows.outcomes import MARKER, MAX_QUESTION_RESUMES
 from atc.github import reads as github_reads
@@ -376,6 +376,12 @@ def _refresh_recovered(w: Work, d: Delivery) -> bool:
 
         old = d.payload.get("pull_request") or {}
         current = pulls.pull(w.svc.github, w.token, w.repo, int(old.get("number") or 0))
+        labels = set(labels_of(current))
+        changed = str((d.payload.get("label") or {}).get("name") or "")
+        if d.action == "labeled" and changed not in labels:
+            return False
+        if d.action == "unlabeled" and changed in labels:
+            return False
         if d.action == "closed" and current.get("state") != "closed":
             return False
         if d.action in {"opened", "reopened"} and current.get("state") != "open":
@@ -1023,6 +1029,15 @@ def repository_event(
         ):
             intake.set_delivery_outcome(conn, "atc", delivery, "ignored")
             return "ignored"
+        if action == "deleted":
+            # Match coverage refresh's organisation-before-repository order.
+            # The unlocked lookup is only a hint: a transfer may land while
+            # we wait for the coverage lock, so revalidate under the row lock.
+            owner_row = conn.execute(
+                "SELECT account_id FROM github_repos WHERE id = %s", (repo["id"],)
+            ).fetchone()
+            if owner_row is not None:
+                coverage.serialize(conn, int(owner_row["account_id"]))
         known = conn.execute(
             "SELECT account_id, updated_at FROM github_repos WHERE id = %s FOR UPDATE",
             (repo["id"],),
@@ -1030,6 +1045,10 @@ def repository_event(
         if known is None:
             intake.set_delivery_outcome(conn, "atc", delivery, "unknown repo")
             return "ignored"
+        if action == "deleted" and (
+            owner_row is None or known["account_id"] != owner_row["account_id"]
+        ):
+            raise Conflict("the repository changed organisation during deletion")
         if recovered_at is not None and known["updated_at"] > recovered_at:
             intake.set_delivery_outcome(conn, "atc", delivery, "superseded")
             return "superseded"
@@ -1058,7 +1077,6 @@ def repository_event(
             # if a fresh listing omitted it, and the organisation's projects
             # follow in this transaction, under the coverage lock the sweep's
             # refresh writes under too (spec 032 US2).
-            coverage.serialize(conn, int(known["account_id"]))
             conn.execute(
                 "UPDATE github_repos SET archived = TRUE, "
                 "absent_since = COALESCE(absent_since, clock_timestamp()), "

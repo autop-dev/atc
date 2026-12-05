@@ -207,7 +207,9 @@ def issue(
         ).json()
     except GitHubUnavailable:
         raise  # an outage is not "unreadable": refuse to build the job
-    except GitHubError:
+    except GitHubError as exc:
+        if exc.status == 429:
+            raise GitHubUnavailable(429, "GET /repos/{repo}/issues/{number}") from exc
         return None
 
 
