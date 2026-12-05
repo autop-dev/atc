@@ -24,6 +24,8 @@ EPIC_BRANCH = "epic/004-backend-removal"
 
 @pytest.fixture
 def world(api):
+    # The conventional branch binds issue #7; parent confirmation reads it.
+    api.fake.issues[("acme/app", 7)] = {"number": 7, "state": "open", "body": ""}
     api.fake.add_pull("acme/app", 12, sha=SHA, ref="feat/issue-7", body="Waits-on: #81")
     api.fake.add_pull("acme/app", 81, sha="b" * 40, ref="sync/main")
     return World(api)
