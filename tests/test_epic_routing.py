@@ -265,13 +265,24 @@ def test_standalone_issue_routes_as_before_under_enforced_scope(family):
     assert job.packet["base"] is None and job.packet["epic"] is None
 
 
-def test_relationship_mint_failure_fails_closed(family, monkeypatch):
+def test_relationship_mint_failure_fails_closed(family, merge_context, monkeypatch):
+    fake = family[0].api.fake
+    fake.enforce_repository_scope = True
+    merge_context.token_for_repo = lambda repo: repo_auth.token_for_repo(
+        merge_context.svc, 8810, repo
+    )
+
     def fail(*_args, **_kwargs):
         raise GitHubError(403, "relationship mint")
 
     monkeypatch.setattr(repo_auth, "relationship_token", fail)
     with pytest.raises(Rejected, match="could not verify the holds"):
         build(family)
+    pr = fake.add_pull("acme/app", 21, sha=SHA, ref="feat/issue-7", base="main")
+    pr["body"] = "Closes #7"
+    assert epic_routing.check_pr(merge_context, "acme/app", pr) == (
+        "epic-base: lookup unavailable"
+    )
 
 
 def test_every_mint_of_dispatch_is_repository_scoped(family):

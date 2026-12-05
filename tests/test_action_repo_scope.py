@@ -34,6 +34,13 @@ from tests import harness
 from tests.fakegithub import API, PRIVATE_KEYS, WEB, FakeGitHub
 from tests.world import ACME, APP, CONTROL, SHA
 
+PARENT_REPO = {
+    "id": 8803,
+    "full_name": "acme/parent",
+    "private": True,
+    "node_id": "R_parent",
+}
+
 
 @pytest.fixture
 def scoped(monkeypatch):
@@ -321,12 +328,13 @@ def test_cross_repository_parent_is_hidden_from_a_single_repository_token(scoped
 
 
 def test_epic_ancestry_resolves_a_nested_cross_repository_root(scoped):
+    scoped.fake.installations[8810].repos.append(PARENT_REPO)
     scoped.fake.parents["acme/app", 7] = {
         "number": 1,
-        "repository_url": f"{API}/repos/acme/control",
+        "repository_url": f"{API}/repos/acme/parent",
         "body": "Epic",
     }
-    scoped.fake.parents["acme/control", 1] = {
+    scoped.fake.parents["acme/parent", 1] = {
         "number": 8,
         "repository_url": f"{API}/repos/acme/control",
         "body": "Root epic",
@@ -336,8 +344,12 @@ def test_epic_ancestry_resolves_a_nested_cross_repository_root(scoped):
         scoped.ctx.token_for_repo,
         "acme/app",
         7,
-        {"acme/app", "acme/control"},
-        relations=_relationship(scoped),
+        {"acme/app", "acme/parent", "acme/control"},
+        relations=repo_auth.relationship_token(
+            scoped.ctx.svc,
+            8810,
+            [APP["id"], PARENT_REPO["id"], CONTROL["id"]],
+        ),
     )
     assert root["ref"] == "acme/control#8"
 
@@ -370,25 +382,53 @@ def test_relationship_credential_is_project_scoped_read_only_and_parent_only(sco
     assert used and all(path.endswith("/parent") for path, _ in used)
 
 
-def test_caller_without_repository_tokens_mints_no_relationship_credential(scoped):
+def test_expected_base_without_repository_tokens_reuses_caller_token(
+    scoped, monkeypatch
+):
+    branch = "epic/cross-repo"
+    scoped.fake.parents["acme/app", 7] = {
+        "number": 1,
+        "repository_url": f"{API}/repos/acme/control",
+        "body": f"Integration branch: {branch}",
+    }
     token = (
         scoped.ctx.svc.apps["atc"]
         .installation_token(8810, repository_ids=[APP["id"], CONTROL["id"]])
         .token
     )
     scoped.fake.minted.clear()
-    assert (
-        epic_routing.root_parent(
-            scoped.ctx.svc.github,
-            token,
-            "acme/app",
-            7,
-            {"acme/app", "acme/control"},
-            issue=scoped.fake.issues["acme/app", 7],
-        )
-        is None
+    project = SimpleNamespace(
+        workspace_id="workspace",
+        id="project",
+        account_id=ACME["id"],
+        repo_ids=(APP["id"],),
+        control_repo_id=CONTROL["id"],
     )
+    monkeypatch.setattr(
+        "atc.store.WorkspaceStore",
+        lambda *_: SimpleNamespace(project=lambda _project_id: project),
+    )
+    monkeypatch.setattr(
+        epic_routing,
+        "project_repos",
+        lambda *_: {"acme/app", "acme/control"},
+    )
+    ctx = SimpleNamespace(svc=scoped.ctx.svc, project=project, token=token)
+    pr = {
+        "number": 21,
+        "body": "Closes #7",
+        "headRefOid": SHA,
+        "headRefName": "feat/issue-7",
+    }
+
+    assert epic_routing.expected_base(ctx, "acme/app", pr) == branch
     assert scoped.fake.minted == []
+    parent_reads = [
+        bearer
+        for _, path, bearer in scoped.fake.request_bearers
+        if path.endswith("/parent")
+    ]
+    assert parent_reads and set(parent_reads) == {token}
 
 
 def test_hidden_parent_in_a_project_repository_is_refused(scoped):
