@@ -29,7 +29,7 @@ class Delivery:
     guid: str
     event: str
     delivered_at: dt.datetime
-    status_code: int
+    status_code: int | None
 
 
 def _delivery(value: Any) -> Delivery | None:
@@ -37,12 +37,13 @@ def _delivery(value: Any) -> Delivery | None:
         return None
     try:
         delivered_at = dt.datetime.fromisoformat(str(value["delivered_at"]))
+        raw_status = value.get("status_code")
         item = Delivery(
             id=int(value["id"]),
             guid=str(value["guid"]),
             event=str(value["event"]),
             delivered_at=delivered_at,
-            status_code=int(value["status_code"]),
+            status_code=int(raw_status) if raw_status is not None else None,
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -84,15 +85,24 @@ def _recent(svc: Services, app: str, now: dt.datetime) -> list[Delivery]:
 def run_app(svc: Services, app: str, *, now: dt.datetime | None = None) -> int:
     now = now or dt.datetime.now(dt.UTC)
     deliveries = _recent(svc, app, now)
-    successes = {d.guid for d in deliveries if 200 <= d.status_code < 400}
+    successes = {
+        d.guid: d
+        for d in deliveries
+        if d.status_code is not None and 200 <= d.status_code < 400
+    }
     failures: dict[str, Delivery] = {}
+    original_failures: dict[str, dt.datetime] = {}
     for delivery in deliveries:
-        if delivery.guid not in successes and delivery.status_code >= 400:
+        if delivery.guid not in successes:
             failures.setdefault(delivery.guid, delivery)
+            original_failures[delivery.guid] = min(
+                original_failures.get(delivery.guid, delivery.delivered_at),
+                delivery.delivered_at,
+            )
 
     with svc.database().transaction() as conn:
-        for delivery in failures.values():
-            store.observe(
+        for delivery in successes.values():
+            store.observe_success(
                 conn,
                 app=app,
                 guid=delivery.guid,
@@ -100,7 +110,16 @@ def run_app(svc: Services, app: str, *, now: dt.datetime | None = None) -> int:
                 event=delivery.event,
                 delivered_at=delivery.delivered_at,
             )
-        store.resolve_seen(conn, app, successes)
+        for delivery in failures.values():
+            store.observe(
+                conn,
+                app=app,
+                guid=delivery.guid,
+                delivery_id=delivery.id,
+                event=delivery.event,
+                delivered_at=original_failures[delivery.guid],
+            )
+        store.resolve_seen(conn, app)
         gave_up = store.give_up_due(conn, app)
     for item in gave_up:
         log.error(

@@ -124,6 +124,9 @@ class FakeGitHub(
         }
         self.hook_redeliveries: list[tuple[str, int]] = []
         self.hook_delivery_errors = 0
+        self.hook_delivery_error_status = 503
+        self.hook_redelivery_errors = 0
+        self.hook_redelivery_error_status = 503
         self.issues: dict[tuple[str, int], dict[str, Any]] = {}
         # Issue title → the status its creation answers (nothing created).
         self.issue_create_errors: dict[str, int] = {}
@@ -707,7 +710,7 @@ class FakeGitHub(
             return httpx.Response(401)
         if self.hook_delivery_errors:
             self.hook_delivery_errors -= 1
-            return httpx.Response(503)
+            return httpx.Response(self.hook_delivery_error_status)
         per_page = min(int(url.params.get("per_page", "30")), 100)
         offset = int(url.params.get("cursor", "0"))
         deliveries = self.hook_deliveries[app]
@@ -722,6 +725,9 @@ class FakeGitHub(
         app = self._jwt_app(bearer or "")
         if app is None:
             return httpx.Response(401)
+        if self.hook_redelivery_errors:
+            self.hook_redelivery_errors -= 1
+            return httpx.Response(self.hook_redelivery_error_status)
         if not any(
             int(item["id"]) == delivery_id for item in self.hook_deliveries[app]
         ):

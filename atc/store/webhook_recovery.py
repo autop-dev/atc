@@ -42,17 +42,34 @@ def observe(
     )
 
 
-def resolve_seen(conn: Any, app: str, successes: set[str]) -> None:
-    """Resolve successful attempts and GUIDs intake has already committed."""
-    if successes:
-        conn.execute(
-            """
-            UPDATE webhook_redeliveries SET status = 'succeeded',
-                updated_at = CURRENT_TIMESTAMP
-            WHERE app = %s AND delivery_guid = ANY(%s) AND status = 'pending'
-            """,
-            (app, list(successes)),
-        )
+def observe_success(
+    conn: Any,
+    *,
+    app: str,
+    guid: str,
+    delivery_id: int,
+    event: str,
+    delivered_at: dt.datetime,
+) -> None:
+    """Persist success even when no failed attempt has created a row yet."""
+    conn.execute(
+        """
+        INSERT INTO webhook_redeliveries (
+            app, delivery_guid, delivery_id, event, original_delivered_at, status
+        ) VALUES (%s, %s, %s, %s, %s, 'succeeded')
+        ON CONFLICT (app, delivery_guid) DO UPDATE
+        SET status = CASE
+                WHEN webhook_redeliveries.status = 'processed' THEN 'processed'
+                ELSE 'succeeded'
+            END,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (app, guid, delivery_id, event, delivered_at),
+    )
+
+
+def resolve_seen(conn: Any, app: str) -> None:
+    """Resolve GUIDs intake has already committed."""
     conn.execute(
         """
         UPDATE webhook_redeliveries r SET status = 'processed',

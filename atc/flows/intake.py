@@ -1024,7 +1024,7 @@ def repository_event(
             intake.set_delivery_outcome(conn, "atc", delivery, "ignored")
             return "ignored"
         known = conn.execute(
-            "SELECT account_id, updated_at FROM github_repos WHERE id = %s",
+            "SELECT account_id, updated_at FROM github_repos WHERE id = %s FOR UPDATE",
             (repo["id"],),
         ).fetchone()
         if known is None:
@@ -1092,14 +1092,14 @@ def installation_target_event(
         ):
             if recovered_at is not None:
                 current = conn.execute(
-                    "SELECT updated_at FROM github_accounts WHERE id = %s",
+                    "SELECT updated_at FROM github_accounts WHERE id = %s FOR UPDATE",
                     (account["id"],),
                 ).fetchone()
                 if current is not None and current["updated_at"] > recovered_at:
                     intake.set_delivery_outcome(conn, "atc", delivery, "superseded")
                     return "superseded"
             conn.execute(
-                "UPDATE github_accounts SET login = %s, updated_at = CURRENT_TIMESTAMP "
+                "UPDATE github_accounts SET login = %s, updated_at = clock_timestamp() "
                 "WHERE id = %s",
                 (account["login"], account["id"]),
             )
