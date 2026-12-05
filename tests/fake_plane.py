@@ -719,6 +719,16 @@ class PlaneEndpoints:
                 # As on GitHub: an issue always carries its (possibly empty)
                 # labels and its repository (here the child's, unless given).
                 url = f"https://api.github.test/repos/{repo}"
+                parent_match = re.fullmatch(
+                    r"https://[^/]+/repos/([\w.-]+/[\w.-]+)",
+                    str(parent.get("repository_url") or url),
+                )
+                parent_repo = parent_match[1] if parent_match else ""
+                if (
+                    self.enforce_repository_scope
+                    and self._authorised(bearer, parent_repo) is None
+                ):
+                    return httpx.Response(404)
                 return httpx.Response(
                     200, json={"labels": [], "repository_url": url, **parent}
                 )

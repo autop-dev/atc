@@ -86,8 +86,20 @@ def _human_task(issue: dict) -> bool:
     )
 
 
-def root_parent(client, token, repo: str, number: int, allowed: set[str]):
+def root_parent(
+    client,
+    token,
+    repo: str,
+    number: int,
+    allowed: set[str],
+    *,
+    relations=None,
+    issue=None,
+):
+    from atc.github import reads
+
     found, seen = None, set()
+    current = issue
     for _ in range(4):
         key = (repo.casefold(), number)
         if key[0] not in allowed or key in seen:
@@ -97,13 +109,40 @@ def root_parent(client, token, repo: str, number: int, allowed: set[str]):
             parent = client.request(
                 "GET",
                 f"/repos/{repo}/issues/{number}/parent",
-                bearer=token(repo) if callable(token) else token,
+                bearer=(
+                    relations
+                    if relations is not None
+                    else token(repo)
+                    if callable(token)
+                    else token
+                ),
                 what="GET /repos/{repo}/issues/{number}/parent",
             ).json()
         except GitHubError as exc:
             if exc.status == 404:
+                repo_token = token(repo) if callable(token) else token
+                try:
+                    reference = reads.named_parent(
+                        client, repo_token, repo, number, current
+                    )
+                except GitHubError as confirm:
+                    raise Rejected("epic-base: parent lookup unavailable") from confirm
+                if reference is not None:
+                    match = re.fullmatch(
+                        r"https://[^/]+/repos/([\w.-]+/[\w.-]+)/issues/[1-9]\d*",
+                        reference,
+                    )
+                    if match and match[1].casefold() not in allowed:
+                        raise Rejected(
+                            "epic-base: parent repository outside project"
+                        ) from None
+                    raise Rejected(
+                        "epic-base: native parent exists but cannot be read"
+                    ) from None
                 return found
             raise Rejected("epic-base: parent lookup unavailable") from exc
+        except ValueError:
+            raise Rejected("epic-base: parent lookup unavailable") from None
         if (
             not isinstance(parent, dict)
             or type(parent.get("number")) is not int
@@ -131,16 +170,31 @@ def root_parent(client, token, repo: str, number: int, allowed: set[str]):
             raise Rejected("epic-base: parent repository outside project")
         number = parent["number"]
         found = {**parent, "ref": f"{repo}#{number}"}
+        current = parent
     raise Rejected("epic-base: parent ancestry exceeds the supported depth")
 
 
-def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=None):
+def resolve(
+    client,
+    token,
+    repo,
+    number,
+    allowed,
+    *,
+    body="",
+    base=None,
+    epic=None,
+    relations=None,
+    issue=None,
+):
     from atc.flows import boardrules as rules
     from atc.flows import epic as epic_flow
     from atc.github import issues, reads
 
     repo_token = token(repo) if callable(token) else token
-    parent = root_parent(client, token, repo, number, allowed)
+    parent = root_parent(
+        client, token, repo, number, allowed, relations=relations, issue=issue
+    )
     mirror = integration_branch(body)
     if parent is None:
         if epic or mirror:
@@ -246,7 +300,9 @@ def resolve(client, token, repo, number, allowed, *, body="", base=None, epic=No
 
 def _parents(ctx, repo: str, pr: dict):
     """Yield each worked issue and root parent, cached for this PR evaluation."""
+    from atc.flows import implement
     from atc.flows import review_context as rc
+    from atc.github import repo_auth
     from atc.store import WorkspaceStore
 
     cache = getattr(ctx, "_epic_parent_cache", None)
@@ -269,6 +325,13 @@ def _parents(ctx, repo: str, pr: dict):
         project_id = action.project_id if action is not None else ctx.project.id
         project = WorkspaceStore(ctx.svc.database(), workspace_id).project(project_id)
         allowed = project_repos(ctx.svc, project)
+        relations = None
+        if hasattr(ctx, "token_for_repo"):
+            relations = repo_auth.relationship_token(
+                ctx.svc,
+                implement._atc_installation(ctx.svc, project.account_id),
+                [*project.repo_ids, project.control_repo_id],
+            )
         body, head = pr.get("body") or "", head_name or ""
         matches = list(rc.CLOSING_RE.finditer(rc.closing_text(body)))
         refs = [(m.group("repo") or repo, int(m.group("number"))) for m in matches]
@@ -284,6 +347,7 @@ def _parents(ctx, repo: str, pr: dict):
                     issue_repo,
                     number,
                     allowed,
+                    relations=relations,
                 ),
             )
             for issue_repo, number in dict.fromkeys(refs)

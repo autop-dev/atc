@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import pytest
 
+from atc.db import Rejected
 from atc.flows import boardrules as rules
-from atc.flows import boardsnap
+from atc.flows import boardsnap, implement
+from atc.store import WorkspaceStore
 from tests.conftest import requires_db
 from tests.test_boardrules import _details, card, epic_family
 from tests.test_intake import fast_poll, issue, jobs, send, world  # noqa: F401
@@ -188,6 +190,36 @@ def test_an_ordinary_epic_still_lets_its_sub_issues_run(world, api, labels):  # 
     }
     send(api, "issues", {"action": "opened", "issue": issue(labels=("P0",))})
     assert [j["kind"] for j in jobs(api)] == ["implement"]
+
+
+@requires_db
+def test_human_task_epic_in_another_repository_refuses_the_build(world, api):  # noqa: F811
+    fake = api.fake
+    fake.enforce_repository_scope = True
+    fake.issues[("acme/app", 7)] = issue()
+    parent = {
+        **EPIC,
+        "repository_url": "https://api.github.test/repos/acme/control",
+    }
+    fake.issues[("acme/control", 40)] = parent
+    fake.parents[("acme/app", 7)] = parent
+    project = WorkspaceStore(api.db, world.workspace_id).project(world.project)
+    with pytest.raises(Rejected, match="human-task epic acme/control#40"):
+        implement.build_job(api.app.state.services, project, APP["id"], 7, "P1")
+
+
+@requires_db
+def test_hidden_parent_is_an_unverified_hold(world, api):  # noqa: F811
+    fake = api.fake
+    fake.enforce_repository_scope = True
+    fake.issues[("acme/app", 7)] = issue()
+    fake.parents[("acme/app", 7)] = {
+        "number": 40,
+        "repository_url": "https://api.github.test/repos/other/private",
+    }
+    project = WorkspaceStore(api.db, world.workspace_id).project(world.project)
+    with pytest.raises(Rejected, match="parent not readable"):
+        implement.build_job(api.app.state.services, project, APP["id"], 7, "P1")
 
 
 # ── the epic_finalize builder (console, sweep and webhook paths) ─────────────

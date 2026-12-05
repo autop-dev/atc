@@ -17,7 +17,7 @@ from atc.flows.outcomes import (
     MAX_ISSUE_COMMENT_ATTEMPTS,
 )
 from atc.flows.review import Reads
-from atc.github import issues, pulls
+from atc.github import issues, pulls, repo_auth
 from atc.github import reads as github_reads
 from atc.github.client import GitHubError
 from atc.store import counters, incidents, intake
@@ -152,6 +152,11 @@ def _parent_hold(reads: Reads, number: int) -> bool:
             ([*reads.project.repo_ids, reads.project.control_repo_id],),
         ).fetchall()
     names = {str(row["full_name"]).casefold() for row in rows}
+    relations = repo_auth.relationship_token(
+        reads.svc,
+        reads.installation_id,
+        [*reads.project.repo_ids, reads.project.control_repo_id],
+    )
     parent = github_reads.root_epic(
         reads.svc.github,
         reads.token_for_repo,
@@ -159,6 +164,7 @@ def _parent_hold(reads: Reads, number: int) -> bool:
         number,
         strict=True,
         within=names,
+        relations=relations,
     )
     return bool(parent and _HOLD_LABELS.intersection(parent["labels"]))
 

@@ -34,6 +34,8 @@ def fast_poll(monkeypatch):
 
 @pytest.fixture
 def world(api):
+    # The conventional branch binds issue #7; parent confirmation reads it.
+    api.fake.issues[("acme/app", 7)] = {"number": 7, "state": "open", "body": ""}
     api.fake.add_pull("acme/app", 12, sha=SHA, ref="feat/issue-7")
     api.fake.reviews[("acme/app", 12)] = [
         {

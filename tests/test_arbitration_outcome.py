@@ -471,6 +471,8 @@ def _forced_review(world, api, verdict):
 
 
 def test_s3_9_an_approving_forced_review_merges_through_intake(ready, api):
+    # The merge guard confirms the worked issue has no native parent.
+    api.fake.issues[("acme/app", 7)] = {"number": 7, "state": "open", "body": ""}
     api.db.execute(
         "UPDATE projects SET config = config || %s::jsonb",
         (json.dumps({"automerge": {"target": [{"base": "main"}]}}),),

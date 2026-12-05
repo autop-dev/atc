@@ -145,7 +145,11 @@ def nested(scoped, monkeypatch):
     # Assert each call, including calls served from the App's token cache.
     def strict_mint(mint):
         def scoped_mint(installation_id, **kwargs):
-            assert len(kwargs.get("repository_ids") or ()) == 1
+            ids = tuple(kwargs.get("repository_ids") or ())
+            if kwargs.get("permissions") == {"issues": "read"}:
+                assert ids == tuple(sorted((APP["id"], CONTROL["id"])))
+            else:
+                assert len(ids) == 1
             return mint(installation_id, **kwargs)
 
         return scoped_mint
@@ -166,9 +170,10 @@ def nested(scoped, monkeypatch):
 
 def _scopes(w, *ids):
     assert w.fake.minted
-    assert {tuple(m.get("repository_ids") or ()) for m in w.fake.minted} == {
-        (i,) for i in ids
-    }
+    scopes = {tuple(m.get("repository_ids") or ()) for m in w.fake.minted}
+    singles = {(i,) for i in ids}
+    assert singles.issubset(scopes)
+    assert scopes - singles <= {tuple(sorted((APP["id"], CONTROL["id"])))}
 
 
 def _run(w, kind, payload, number=12):

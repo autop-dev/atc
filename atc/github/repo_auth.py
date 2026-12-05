@@ -1,6 +1,27 @@
 """Select a single repository credential for nested plane reads."""
 
-from atc.github.client import GitHubRefused
+from atc.github.client import GitHubError, GitHubRefused
+
+
+def relationship_token(svc, installation_id: int, repo_ids) -> str:
+    """A project-wide, issues-read-only credential for native relationships."""
+    ids = sorted(set(repo_ids))
+    if not ids:
+        raise GitHubRefused("relationship credential requires repositories")
+    try:
+        return (
+            svc.apps["atc"]
+            .installation_token(
+                installation_id,
+                repository_ids=ids,
+                permissions={"issues": "read"},
+            )
+            .token
+        )
+    except ValueError:
+        raise GitHubError(
+            0, "relationship installation token (unreadable body)"
+        ) from None
 
 
 def token_for_repo(svc, installation_id: int, repo: str) -> str:

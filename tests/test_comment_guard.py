@@ -106,6 +106,47 @@ def test_comment_current_authority(guarded, api):
         )
 
 
+def test_parent_hold_in_another_repository_refuses_the_comment_request(guarded, api):
+    _world, project = guarded
+    fake = api.fake
+    fake.enforce_repository_scope = True
+    fake.issues[("acme/app", 7)] = {
+        "number": 7,
+        "state": "open",
+        "body": "",
+        "labels": [{"name": "P1"}],
+    }
+    parent = {
+        "number": 40,
+        "state": "open",
+        "body": "Integration branch: epic/x",
+        "labels": [{"name": "human-task"}],
+        "repository_url": "https://api.github.test/repos/acme/control",
+    }
+    fake.issues[("acme/control", 40)] = parent
+    fake.parents[("acme/app", 7)] = parent
+    result = _validate(api, project, _invocation(api), template="code")
+    assert result.reason == "policy_hold"
+
+
+def test_hidden_parent_refuses_the_comment_request_as_unverified(guarded, api):
+    _world, project = guarded
+    fake = api.fake
+    fake.enforce_repository_scope = True
+    fake.issues[("acme/app", 7)] = {
+        "number": 7,
+        "state": "open",
+        "body": "",
+        "labels": [{"name": "P1"}],
+    }
+    fake.parents[("acme/app", 7)] = {
+        "number": 40,
+        "repository_url": "https://api.github.test/repos/other/private",
+    }
+    result = _validate(api, project, _invocation(api), template="code")
+    assert result.reason == "source_unavailable"
+
+
 def test_comment_policy_refusal(guarded, api, monkeypatch):
     """S3.2/FR-005/FR-007: every uncertain or held decision fails closed."""
     world, project = guarded

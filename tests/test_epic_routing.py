@@ -6,11 +6,12 @@ import pytest
 
 from atc.db import Rejected
 from atc.flows import epic_routing, implement, targetmerge
+from atc.github import repo_auth
 from atc.github.client import GitHubError
 from atc.store import WorkspaceStore
 from tests.conftest import requires_db
 from tests.test_sweep import SCHEDULED, issue, jobs, run_sweep
-from tests.world import APP, SHA, World
+from tests.world import APP, CONTROL, SHA, World
 
 pytestmark = requires_db
 BRANCH = "epic/004-job-detail-insight"
@@ -46,6 +47,15 @@ def test_every_dispatch_entry_resolves_cross_repo_epic(family, kwargs):
     job = build(family, **kwargs)
     assert job.packet["base"] == BRANCH
     assert job.packet["epic"] == "acme/control#50"
+
+
+def test_cross_repo_epic_resolves_under_enforced_repository_scope(family):
+    family[0].api.fake.enforce_repository_scope = True
+    job = build(family)
+    assert (job.packet["base"], job.packet["epic"]) == (
+        BRANCH,
+        "acme/control#50",
+    )
 
 
 def test_sweep_supplies_epic_base_to_claimed_job(family):
@@ -207,6 +217,89 @@ def test_correct_epic_base_can_merge(family, merge_context):
     assert result == "merged"
     merge = next(w for w in fake.writes if w["what"] == "merge")
     assert merge["body"]["sha"] == SHA
+
+
+def test_cross_repo_child_pr_base_is_checked_under_enforced_scope(
+    family, merge_context
+):
+    fake = family[0].api.fake
+    fake.enforce_repository_scope = True
+    merge_context.token_for_repo = lambda repo: repo_auth.token_for_repo(
+        merge_context.svc, 8810, repo
+    )
+    p = fake.add_pull("acme/app", 21, sha=SHA, ref="feat/issue-7", base="main")
+    p["body"] = "Closes #7"
+    assert epic_routing.check_pr(merge_context, "acme/app", p) == (
+        "epic-base: child PR must target its parent's integration branch"
+    )
+    p["baseRefName"] = BRANCH
+    assert epic_routing.check_pr(merge_context, "acme/app", p) == ""
+
+
+def test_hidden_parent_is_never_standalone_at_dispatch_or_merge(family, merge_context):
+    fake = family[0].api.fake
+    fake.enforce_repository_scope = True
+    family[2]["repository_url"] = "https://api.github.test/repos/other/private"
+    with pytest.raises(Rejected, match="parent not readable"):
+        build(family)
+    merge_context.token_for_repo = lambda repo: repo_auth.token_for_repo(
+        merge_context.svc, 8810, repo
+    )
+    p = fake.add_pull("acme/app", 21, sha=SHA, ref="feat/issue-7", base="main")
+    p.update(body="Closes #7", merge_state="CLEAN")
+    assert epic_routing.check_pr(merge_context, "acme/app", p) == (
+        "epic-base: parent repository outside project"
+    )
+    assert not epic_routing.unchanged_pr(merge_context, "acme/app", p)
+    result = targetmerge.consider(merge_context, APP["id"], "acme/app", 21)
+    assert result.startswith("wait:epic-base")
+    assert not [w for w in fake.writes if w["what"] in {"merge", "auto_merge"}]
+
+
+def test_standalone_issue_routes_as_before_under_enforced_scope(family):
+    fake = family[0].api.fake
+    fake.enforce_repository_scope = True
+    fake.parents.clear()
+    family[1]["body"] = "Standalone"
+    job = build(family)
+    assert job.packet["base"] is None and job.packet["epic"] is None
+
+
+def test_relationship_mint_failure_fails_closed(family, merge_context, monkeypatch):
+    fake = family[0].api.fake
+    fake.enforce_repository_scope = True
+    merge_context.token_for_repo = lambda repo: repo_auth.token_for_repo(
+        merge_context.svc, 8810, repo
+    )
+
+    def fail(*_args, **_kwargs):
+        raise GitHubError(403, "relationship mint")
+
+    monkeypatch.setattr(repo_auth, "relationship_token", fail)
+    with pytest.raises(Rejected, match="could not verify the holds"):
+        build(family)
+    pr = fake.add_pull("acme/app", 21, sha=SHA, ref="feat/issue-7", base="main")
+    pr["body"] = "Closes #7"
+    assert epic_routing.check_pr(merge_context, "acme/app", pr) == (
+        "epic-base: lookup unavailable"
+    )
+
+
+def test_every_mint_of_dispatch_is_repository_scoped(family):
+    fake = family[0].api.fake
+    fake.enforce_repository_scope = True
+    fake.minted.clear()
+    build(family)
+    assert fake.minted
+    assert all(mint.get("repository_ids") for mint in fake.minted)
+    relationship = [mint for mint in fake.minted if mint.get("permissions")]
+    assert relationship == [
+        {
+            "installation_id": 8810,
+            "repository_ids": sorted([APP["id"], CONTROL["id"]]),
+            "permissions": {"issues": "read"},
+        }
+    ]
 
 
 @pytest.mark.parametrize("receiver_owned", [False, True])

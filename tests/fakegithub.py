@@ -117,6 +117,7 @@ class FakeGitHub(
         self.minted: list[dict[str, Any]] = []
         self.inst_tokens: dict[str, int] = {}  # token → installation id
         self.requests: list[tuple[str, str]] = []
+        self.request_bearers: list[tuple[str, str, str | None]] = []
         self.issues: dict[tuple[str, int], dict[str, Any]] = {}
         # Issue title → the status its creation answers (nothing created).
         self.issue_create_errors: dict[str, int] = {}
@@ -320,6 +321,7 @@ class FakeGitHub(
             return httpx.Response(503, json={"message": "unavailable"})
         auth = request.headers.get("authorization", "")
         bearer = auth[7:] if auth.startswith("Bearer ") else None
+        self.request_bearers.append((request.method, url.path, bearer))
         path, method = url.path, request.method
         base = f"{url.scheme}://{url.host}"
         if base == WEB and path == "/login/oauth/access_token" and method == "POST":
@@ -844,7 +846,15 @@ class FakeGitHub(
             if not found:
                 return httpx.Response(404)
             # As on GitHub: an issue always carries its (possibly empty) labels.
-            return httpx.Response(200, json={"labels": [], **found})
+            payload = {"labels": [], **found}
+            parent = self.parents.get((repo, int(parts[5])))
+            if parent is not None:
+                parent_repo = parent.get("repository_url") or f"{API}/repos/{repo}"
+                payload.setdefault(
+                    "parent_issue_url",
+                    f"{parent_repo}/issues/{parent.get('number')}",
+                )
+            return httpx.Response(200, json=payload)
         if len(parts) == 7 and parts[4:6] == ["git", "trees"]:
             return self._tree(repo, urllib.parse.unquote(parts[6]), url)
         if len(parts) >= 6 and parts[4] == "contents":
