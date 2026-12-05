@@ -338,6 +338,24 @@ Pending operator decisions that touch the same pages:
 Webhook redelivery test, per App: *Advanced* → *Recent Deliveries* → pick
 the latest delivery → **Redeliver**.
 
+ATC normally performs this recovery itself. On startup and every minute it
+uses each App's JWT to scan at most 300 delivery metadata records from the last
+three days. A failed GUID is requested at most three times, with 1, 5 and 30
+minute backoff; each pass requests at most ten. A successful attempt or a GUID
+already present in `webhook_deliveries` ends recovery. The durable
+`webhook_redeliveries` row makes these limits safe across concurrent schedulers
+and restarts. A final give-up is logged as `webhook redelivery gave up` with
+only the App, GUID and event name; inspect that App's *Recent Deliveries* page
+before deciding whether to redeliver manually. The list endpoint's metadata is
+stored, never its payload.
+
+Late recovered installation and repository-grant events are reconciled from
+GitHub's current installation state. Repository and organisation-rename facts
+with a newer local update are recorded as superseded, so an old replay cannot
+undo newer state. Work-event paths retain their live GitHub reads and durable
+job/action deduplication, and `X-GitHub-Delivery` remains the final process-once
+guard for every event.
+
 - **Check**: the redelivery shows response **200** with `{"outcome": …}`
   (`duplicate`, `ignored` or a real outcome); `$DC logs atc | tail` shows no
   `invalid signature`. A **401** means the App's webhook secret and `.env`
@@ -789,7 +807,9 @@ sudo docker start atc-atc-1               # not `$DC start`: that also reruns an
 - **Check**: `postgres --version` prints the new minor; `sudo atc-diag ps`
   shows postgres and atc `healthy` and postgres on the pinned digest;
   `https://api.autop.dev/readyz` answers 200. Webhooks GitHub sent while `atc`
-  was stopped are redelivered from the App's *Recent Deliveries* page if needed.
+  was stopped appear in `webhook_redeliveries` and are automatically requested
+  after readiness returns. Use the App's *Recent Deliveries* page only to
+  investigate a logged give-up.
 - **Rollback**: a minor downgrade is also format-compatible: revert the PR,
   let it deploy, and repeat the steps above. If the server will not start on
   either image, follow *Recovery* above with the dump just taken.

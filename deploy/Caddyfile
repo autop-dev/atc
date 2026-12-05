@@ -59,8 +59,9 @@
 	# plane restart or stall (2026-10-20: three windows, 333 such 503s). One
 	# 503 with the console's CORS headers lets the shell say "temporarily
 	# unavailable" and keep polling. Runners treat every 5xx alike
-	# (PlaneUnavailable, retry) and GitHub redelivers a webhook on any 5xx, so
-	# folding 502/504 into 503 changes nothing for them. Client errors (413
+	# (PlaneUnavailable, retry). GitHub records a webhook 5xx as failed; ATC's
+	# bounded recovery loop requests its redelivery after readiness returns.
+	# Folding 502/504 into 503 therefore changes nothing. Client errors (413
 	# from the body limits) keep Caddy's default answer.
 	handle_errors {
 		@plane_down expression `{err.status_code} >= 500`

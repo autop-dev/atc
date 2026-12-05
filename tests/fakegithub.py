@@ -118,6 +118,15 @@ class FakeGitHub(
         self.inst_tokens: dict[str, int] = {}  # token → installation id
         self.requests: list[tuple[str, str]] = []
         self.request_bearers: list[tuple[str, str, str | None]] = []
+        # App webhook-delivery metadata and accepted redelivery requests.
+        self.hook_deliveries: dict[str, list[dict[str, Any]]] = {
+            app: [] for app in APP_IDS
+        }
+        self.hook_redeliveries: list[tuple[str, int]] = []
+        self.hook_delivery_errors = 0
+        self.hook_delivery_error_status = 503
+        self.hook_redelivery_errors = 0
+        self.hook_redelivery_error_status = 503
         self.issues: dict[tuple[str, int], dict[str, Any]] = {}
         # Issue title → the status its creation answers (nothing created).
         self.issue_create_errors: dict[str, int] = {}
@@ -346,6 +355,10 @@ class FakeGitHub(
             return httpx.Response(204)
         if path.startswith("/app/installations/") and path.endswith("/access_tokens"):
             return self._mint(int(path.split("/")[3]), bearer, request)
+        if path == "/app/hook/deliveries" and method == "GET":
+            return self._hook_delivery_list(bearer, url)
+        if path.startswith("/app/hook/deliveries/") and path.endswith("/attempts"):
+            return self._hook_redeliver(bearer, int(path.split("/")[4]))
         if path.startswith("/app/installations/") and method == "GET":
             return self._app_installation(int(path.split("/")[3]), bearer)
         if path.startswith("/orgs/") and "/memberships/" in path:
@@ -690,6 +703,37 @@ class FakeGitHub(
                 "permissions": body.get("permissions") or {"metadata": "read"},
             },
         )
+
+    def _hook_delivery_list(self, bearer: str | None, url: httpx.URL) -> httpx.Response:
+        app = self._jwt_app(bearer or "")
+        if app is None:
+            return httpx.Response(401)
+        if self.hook_delivery_errors:
+            self.hook_delivery_errors -= 1
+            return httpx.Response(self.hook_delivery_error_status)
+        per_page = min(int(url.params.get("per_page", "30")), 100)
+        offset = int(url.params.get("cursor", "0"))
+        deliveries = self.hook_deliveries[app]
+        page = deliveries[offset : offset + per_page]
+        headers = {}
+        if offset + per_page < len(deliveries):
+            next_url = f"{API}/app/hook/deliveries?per_page={per_page}&cursor={offset + per_page}"
+            headers["link"] = f'<{next_url}>; rel="next"'
+        return httpx.Response(200, json=page, headers=headers)
+
+    def _hook_redeliver(self, bearer: str | None, delivery_id: int) -> httpx.Response:
+        app = self._jwt_app(bearer or "")
+        if app is None:
+            return httpx.Response(401)
+        if self.hook_redelivery_errors:
+            self.hook_redelivery_errors -= 1
+            return httpx.Response(self.hook_redelivery_error_status)
+        if not any(
+            int(item["id"]) == delivery_id for item in self.hook_deliveries[app]
+        ):
+            return httpx.Response(404)
+        self.hook_redeliveries.append((app, delivery_id))
+        return httpx.Response(202)
 
     @staticmethod
     def _jwt_app(bearer: str) -> str | None:

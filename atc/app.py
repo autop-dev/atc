@@ -28,7 +28,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from atc import __version__, actions, scheduler
+from atc import __version__, actions, scheduler, webhook_recovery
 from atc.api import (
     runner_v1,
     v1,
@@ -95,6 +95,7 @@ def create_app(
             )
             loops.append(asyncio.create_task(_run_actions(services)))
             loops.append(asyncio.create_task(_run_timers(services)))
+            loops.append(asyncio.create_task(_run_webhook_recovery(services)))
         try:
             yield
         finally:
@@ -357,6 +358,16 @@ async def _run_timers(services: Services) -> None:
             await asyncio.to_thread(timers.tick, services)
         except Exception as exc:  # noqa: BLE001 — the loop must survive a bad tick
             log.warning("scheduler tick error: %s", type(exc).__name__)
+
+
+WEBHOOK_RECOVERY_INTERVAL_SECONDS = 60
+
+
+async def _run_webhook_recovery(services: Services) -> None:
+    """Recover failures immediately after startup, then on a fixed cadence."""
+    while True:
+        await asyncio.to_thread(webhook_recovery.run_once, services)
+        await asyncio.sleep(WEBHOOK_RECOVERY_INTERVAL_SECONDS)
 
 
 app = create_app()
