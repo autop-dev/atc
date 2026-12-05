@@ -33,6 +33,7 @@ the claim path here.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import logging
 import re
 from collections.abc import Callable
@@ -229,6 +230,7 @@ class Delivery:
     event: str
     action: str | None
     payload: dict[str, Any]
+    recovered_at: dt.datetime | None = None
 
 
 def projects_for_repo(svc: Services, repo_id: int) -> list[Project]:
@@ -255,7 +257,13 @@ def projects_for_repo(svc: Services, repo_id: int) -> list[Project]:
 
 
 def handle(
-    svc: Services, delivery: str, event: str, action: str | None, payload: dict
+    svc: Services,
+    delivery: str,
+    event: str,
+    action: str | None,
+    payload: dict,
+    *,
+    recovered_at: dt.datetime | None = None,
 ) -> str:
     """Map one verified, not-yet-seen ATC delivery to work. Returns the
     delivery outcome recorded for it."""
@@ -272,7 +280,7 @@ def handle(
     }
     repository = payload.get("repository") or {}
     repo_id = repository.get("id")
-    d = Delivery(svc, delivery, event, action, payload)
+    d = Delivery(svc, delivery, event, action, payload, recovered_at)
     works: list[Work] = []
     if isinstance(repo_id, int):
         projects = projects_for_repo(svc, repo_id)
@@ -303,6 +311,10 @@ def handle(
                     )
             else:
                 try:
+                    if recovered_at is not None and not _refresh_recovered(work, d):
+                        work.note(f"superseded recovered {event} {action}")
+                        works.append(work)
+                        continue
                     handlers[event](work, d)
                 except Rejected as exc:
                     work.note(f"refused: {exc}")
@@ -325,6 +337,55 @@ def handle(
         )
         intake.set_delivery_outcome(conn, "atc", delivery, notes[:500])
     return "applied" if works else "no project"
+
+
+def _refresh_recovered(w: Work, d: Delivery) -> bool:
+    """Re-read mutable issue/PR state before applying an older replay.
+
+    Comment/review evidence and pushes are immutable or append-only in their
+    handlers. Issue and PR actions can move cards or release state, so only an
+    action still true in GitHub's current representation is applied.
+    """
+    if d.event == "issues":
+        from atc.github import queries
+
+        old = d.payload.get("issue") or {}
+        current = queries.issue(
+            w.svc.apps,
+            w.svc.github,
+            w.installation_id,
+            w.repo,
+            int(old.get("number") or 0),
+            token=w.token,
+        )
+        if current is None:
+            return False
+        labels = set(labels_of(current))
+        changed = str((d.payload.get("label") or {}).get("name") or "")
+        if d.action == "closed" and current.get("state") != "closed":
+            return False
+        if d.action in {"opened", "reopened"} and current.get("state") != "open":
+            return False
+        if d.action == "labeled" and changed not in labels:
+            return False
+        if d.action == "unlabeled" and changed in labels:
+            return False
+        d.payload["issue"] = current
+    elif d.event == "pull_request":
+        from atc.github import pulls
+
+        old = d.payload.get("pull_request") or {}
+        current = pulls.pull(w.svc.github, w.token, w.repo, int(old.get("number") or 0))
+        if d.action == "closed" and current.get("state") != "closed":
+            return False
+        if d.action in {"opened", "reopened"} and current.get("state") != "open":
+            return False
+        if d.action == "ready_for_review" and current.get("draft"):
+            return False
+        if d.action == "converted_to_draft" and not current.get("draft"):
+            return False
+        d.payload["pull_request"] = current
+    return True
 
 
 def human_task_epic(w: Work, number: int) -> str | None:
@@ -938,7 +999,12 @@ _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 def repository_event(
-    svc: Services, delivery: str, action: str | None, payload: dict
+    svc: Services,
+    delivery: str,
+    action: str | None,
+    payload: dict,
+    *,
+    recovered_at: dt.datetime | None = None,
 ) -> str:
     """Keep `github_repos` true to GitHub: a rename or transfer changes the
     name (and, for a transfer, the owning account — a repo that left the org
@@ -958,11 +1024,15 @@ def repository_event(
             intake.set_delivery_outcome(conn, "atc", delivery, "ignored")
             return "ignored"
         known = conn.execute(
-            "SELECT account_id FROM github_repos WHERE id = %s", (repo["id"],)
+            "SELECT account_id, updated_at FROM github_repos WHERE id = %s",
+            (repo["id"],),
         ).fetchone()
         if known is None:
             intake.set_delivery_outcome(conn, "atc", delivery, "unknown repo")
             return "ignored"
+        if recovered_at is not None and known["updated_at"] > recovered_at:
+            intake.set_delivery_outcome(conn, "atc", delivery, "superseded")
+            return "superseded"
         if action in {"renamed", "transferred"} and isinstance(owner.get("id"), int):
             intake.upsert_account(
                 conn,
@@ -1001,7 +1071,12 @@ def repository_event(
 
 
 def installation_target_event(
-    svc: Services, delivery: str, action: str | None, payload: dict
+    svc: Services,
+    delivery: str,
+    action: str | None,
+    payload: dict,
+    *,
+    recovered_at: dt.datetime | None = None,
 ) -> str:
     """An organisation renamed: the account's login follows."""
     account = payload.get("account") or {}
@@ -1015,6 +1090,14 @@ def installation_target_event(
             and isinstance(account.get("id"), int)
             and account.get("login")
         ):
+            if recovered_at is not None:
+                current = conn.execute(
+                    "SELECT updated_at FROM github_accounts WHERE id = %s",
+                    (account["id"],),
+                ).fetchone()
+                if current is not None and current["updated_at"] > recovered_at:
+                    intake.set_delivery_outcome(conn, "atc", delivery, "superseded")
+                    return "superseded"
             conn.execute(
                 "UPDATE github_accounts SET login = %s, updated_at = CURRENT_TIMESTAMP "
                 "WHERE id = %s",

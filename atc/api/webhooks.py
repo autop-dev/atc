@@ -37,7 +37,7 @@ from atc.github import queries, webhooks
 from atc.github.apps import AppNotConfigured
 from atc.github.client import GitHubError
 from atc.services import Services
-from atc.store import IdentityStore, WorkspaceStore, coverage, intake
+from atc.store import IdentityStore, WorkspaceStore, coverage, intake, webhook_recovery
 from atc.tenancy import refresh_linked_org
 
 log = logging.getLogger("atc.webhooks")
@@ -103,8 +103,17 @@ def _handle(
     with db.transaction() as conn:
         if intake.delivery_seen(conn, app, delivery):
             return _reply("duplicate")
+        recovered_at = webhook_recovery.recovered_at(conn, app, delivery)
 
-    if event == "installation":
+    if recovered_at is not None and event in {
+        "installation",
+        "installation_repositories",
+    }:
+        # A delayed installation payload can undo a newer suspend, selection,
+        # or repository grant. Reconcile the installation as GitHub holds it
+        # now instead of applying the old payload's action or repository delta.
+        outcome = _reconcile_installation_current(svc, app, delivery, payload)
+    elif event == "installation":
         outcome = _installation(svc, app, delivery, action, payload)
     elif event == "installation_repositories":
         outcome = _installation_repositories(svc, app, delivery, action, payload)
@@ -113,17 +122,42 @@ def _handle(
     elif app == "atc" and event in intake_flow.WORK_EVENTS:
         # Work-producing events (phase 4): the core's event → job mapping,
         # per tenant and project, deduplicated in the transaction of its jobs.
-        outcome = intake_flow.handle(svc, delivery, event, action, payload)
+        outcome = intake_flow.handle(
+            svc, delivery, event, action, payload, recovered_at=recovered_at
+        )
     elif app == "atc" and event == "repository":
-        outcome = intake_flow.repository_event(svc, delivery, action, payload)
+        outcome = intake_flow.repository_event(
+            svc, delivery, action, payload, recovered_at=recovered_at
+        )
     elif app == "atc" and event == "installation_target":
-        outcome = intake_flow.installation_target_event(svc, delivery, action, payload)
+        outcome = intake_flow.installation_target_event(
+            svc, delivery, action, payload, recovered_at=recovered_at
+        )
     else:
         # The core had no handler for the rest (check runs and suites,
         # Projects items, sub-issue and dependency changes): the board sweep
         # reads that state on its cadence.
         outcome = _record_only(svc, app, delivery, event, action, "ignored")
     return _reply(outcome)
+
+
+def _reconcile_installation_current(
+    svc: Services, app: str, delivery: str, payload: dict[str, Any]
+) -> str:
+    """Apply current GitHub state for a recovered installation delivery."""
+    old = payload.get("installation") or {}
+    installation_id = int(old["id"])
+    current = queries.app_installation(svc.apps, svc.github, app, installation_id)
+    if current is None:
+        return _installation(svc, app, delivery, "deleted", {"installation": old})
+    action = "suspend" if current.get("suspended_at") else "created"
+    return _installation(
+        svc,
+        app,
+        delivery,
+        action,
+        {"installation": current},
+    )
 
 
 def _record_only(
