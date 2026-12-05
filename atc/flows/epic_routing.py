@@ -141,6 +141,8 @@ def root_parent(
                     ) from None
                 return found
             raise Rejected("epic-base: parent lookup unavailable") from exc
+        except ValueError:
+            raise Rejected("epic-base: parent lookup unavailable") from None
         if (
             not isinstance(parent, dict)
             or type(parent.get("number")) is not int
