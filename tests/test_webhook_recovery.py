@@ -378,6 +378,50 @@ def test_earliest_failed_attempt_is_the_replay_fence(api, fake):
     assert name == "acme/current"
 
 
+def test_redelivery_without_bounded_original_cannot_overwrite_newer_fact(api, fake):
+    account = {"id": 735, "login": "acme", "type": "Organization"}
+    repo = {"id": 736, "full_name": "acme/current", "private": True}
+    assert api.install("atc", 737, account, [repo]).status_code == 200
+    api.db.execute(
+        "UPDATE github_repos SET updated_at = %s WHERE id = 736",
+        (NOW - dt.timedelta(hours=1),),
+    )
+    fake.hook_deliveries["atc"] = [
+        _delivery(1001, "truncated-original", when=NOW),
+        *[
+            _delivery(2000 + number, f"filler-{number}", when=NOW)
+            for number in range(299)
+        ],
+        _delivery(
+            735,
+            "truncated-original",
+            when=NOW - dt.timedelta(hours=2),
+        ),
+    ]
+
+    assert webhook_recovery.run_app(api.app.state.services, "atc", now=NOW) == 10
+    response = api.webhook(
+        "atc",
+        "repository",
+        {
+            "action": "renamed",
+            "repository": {
+                "id": 736,
+                "full_name": "acme/stale",
+                "owner": account,
+            },
+        },
+        delivery="truncated-original",
+    )
+
+    assert response.json() == {"outcome": "superseded"}
+    with api.db.transaction() as conn:
+        name = conn.execute(
+            "SELECT full_name FROM github_repos WHERE id = 736"
+        ).fetchone()["full_name"]
+    assert name == "acme/current"
+
+
 def test_recovered_issue_and_pull_actions_follow_current_github_state(api):
     World(api)
     api.fake.issues[(APP["full_name"], 7)] = {

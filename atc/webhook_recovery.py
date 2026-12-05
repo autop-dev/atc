@@ -21,6 +21,7 @@ LOOKBACK = dt.timedelta(days=3)
 PAGE_SIZE = 100
 MAX_PAGES = 3
 MAX_REQUESTS_PER_PASS = 10
+_UNKNOWN_ORIGINAL_AT = dt.datetime.min.replace(tzinfo=dt.UTC)
 
 
 @dataclass(frozen=True)
@@ -30,12 +31,16 @@ class Delivery:
     event: str
     delivered_at: dt.datetime
     status_code: int | None
+    redelivery: bool
 
 
 def _delivery(value: Any) -> Delivery | None:
     if not isinstance(value, dict):
         return None
     try:
+        redelivery = value["redelivery"]
+        if not isinstance(redelivery, bool):
+            return None
         delivered_at = dt.datetime.fromisoformat(str(value["delivered_at"]))
         raw_status = value.get("status_code")
         item = Delivery(
@@ -44,6 +49,7 @@ def _delivery(value: Any) -> Delivery | None:
             event=str(value["event"]),
             delivered_at=delivered_at,
             status_code=int(raw_status) if raw_status is not None else None,
+            redelivery=redelivery,
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -95,10 +101,11 @@ def run_app(svc: Services, app: str, *, now: dt.datetime | None = None) -> int:
     for delivery in deliveries:
         if delivery.guid not in successes:
             failures.setdefault(delivery.guid, delivery)
-            original_failures[delivery.guid] = min(
-                original_failures.get(delivery.guid, delivery.delivered_at),
-                delivery.delivered_at,
-            )
+            if not delivery.redelivery:
+                original_failures[delivery.guid] = min(
+                    original_failures.get(delivery.guid, delivery.delivered_at),
+                    delivery.delivered_at,
+                )
 
     with svc.database().transaction() as conn:
         for delivery in successes.values():
@@ -117,7 +124,10 @@ def run_app(svc: Services, app: str, *, now: dt.datetime | None = None) -> int:
                 guid=delivery.guid,
                 delivery_id=delivery.id,
                 event=delivery.event,
-                delivered_at=original_failures[delivery.guid],
+                # A redelivery can remain after its original attempt falls
+                # outside the bounded scan. Fence that unknown origin before
+                # all local facts instead of trusting the retry timestamp.
+                delivered_at=original_failures.get(delivery.guid, _UNKNOWN_ORIGINAL_AT),
             )
         store.resolve_seen(conn, app)
         gave_up = store.give_up_due(conn, app)
