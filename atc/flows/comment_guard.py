@@ -265,7 +265,24 @@ def validate(
         held = implementation_hold.check(
             svc.github, reads.token_for_repo, reads.repo, source.number
         )
-        if held or _parent_hold(reads, source.number):
+        if held:
+            # Direct role mentions deliberately remain available on a PR held
+            # by `needs-human` (D94). Keep that case distinguishable for the
+            # refusal reply without changing the unified request decision or
+            # the guard's existing short-circuit read order.
+            direct_needs_human_pr = (
+                source.target_kind == "pr"
+                and held == f"needs-human hold on issue #{source.number}"
+            )
+            return _refused(
+                source,
+                (
+                    "policy_hold_needs_human_pr"
+                    if direct_needs_human_pr
+                    else "policy_hold"
+                ),
+            )
+        if _parent_hold(reads, source.number):
             return _refused(source, "policy_hold")
 
         actions = ["explain"]
