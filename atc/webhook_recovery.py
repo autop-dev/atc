@@ -24,6 +24,10 @@ MAX_REQUESTS_PER_PASS = 10
 _UNKNOWN_ORIGINAL_AT = dt.datetime.min.replace(tzinfo=dt.UTC)
 
 
+def _utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
 @dataclass(frozen=True)
 class Delivery:
     id: int
@@ -89,7 +93,7 @@ def _recent(svc: Services, app: str, now: dt.datetime) -> list[Delivery]:
 
 
 def run_app(svc: Services, app: str, *, now: dt.datetime | None = None) -> int:
-    now = now or dt.datetime.now(dt.UTC)
+    now = _utcnow() if now is None else now
     deliveries = _recent(svc, app, now)
     successes = {
         d.guid: d
@@ -166,11 +170,13 @@ def run_app(svc: Services, app: str, *, now: dt.datetime | None = None) -> int:
     return requested
 
 
-def run_once(svc: Services) -> int:
+def run_once(svc: Services, *, now: dt.datetime | None = None) -> int:
+    """Run every App against one shared, injectable scan time."""
+    now = _utcnow() if now is None else now
     requested = 0
     for app in svc.apps.names():
         try:
-            requested += run_app(svc, app)
+            requested += run_app(svc, app, now=now)
         except Exception as exc:  # noqa: BLE001 - one App must not stop the loop
             log.warning(
                 "webhook recovery skipped: app=%s kind=%s", app, type(exc).__name__

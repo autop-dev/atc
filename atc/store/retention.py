@@ -8,15 +8,15 @@ reports). Each call deletes at most `batch` rows per table and returns the
 counts; the maintenance loop calls it until a pass deletes nothing.
 
 Windows: job-event detail `ATC_EVENT_RETENTION_DAYS` (90, the design's
-detail window); deliveries 30 days (GitHub's redelivery window is far
-shorter; the row only has to outlive it); the audit log 365 days; finished
-plane actions and sweep reports 90 / 30 days; Autop Coder branch heads
-(C32) 90 days, far past any run that could still resume one; runner load
-samples 24 hours (control spec 028 US8; the unit is in that SQL). A
-post-release follow-up's filing row is kept while its task is pending,
-and its release row while that filing row exists (spec 023 US6). Open
-escalations, jobs, attempts and review posts are the record and are not
-pruned here.
+detail window); deliveries and finished recovery records 30 days (GitHub's
+redelivery window and the recovery scan are far shorter; the rows only have
+to outlive them); the audit log 365 days; finished plane actions and sweep
+reports 90 / 30 days; Autop Coder branch heads (C32) 90 days, far past any
+run that could still resume one; runner load samples 24 hours (control spec
+028 US8; the unit is in that SQL). A post-release follow-up's filing row is
+kept while its task is pending, and its release row while that filing row
+exists (spec 023 US6). Open escalations, jobs, attempts, pending webhook
+recoveries and review posts are the record and are not pruned here.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from atc.db import Database
 from atc.store.jobs import prune_event_details
 
 DELIVERY_DAYS = 30
+WEBHOOK_RECOVERY_DAYS = 30
 AUDIT_DAYS = 365
 ACTION_DAYS = 90
 SWEEP_DAYS = 30
@@ -78,6 +79,15 @@ def prune(db: Database, *, event_days: int, batch: int = 500) -> dict[str, int]:
             "webhook_deliveries WHERE received_at < CURRENT_TIMESTAMP - "
             "(%s * INTERVAL '1 day') LIMIT %s)",
             DELIVERY_DAYS,
+            batch,
+        ),
+        "webhook_redeliveries": _prune(
+            db,
+            "DELETE FROM webhook_redeliveries WHERE ctid IN (SELECT ctid FROM "
+            "webhook_redeliveries WHERE status <> 'pending' AND updated_at < "
+            "CURRENT_TIMESTAMP - (%s * INTERVAL '1 day') "
+            "ORDER BY updated_at LIMIT %s)",
+            WEBHOOK_RECOVERY_DAYS,
             batch,
         ),
         "audit_log": _prune(

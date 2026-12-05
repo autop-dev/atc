@@ -9,10 +9,12 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from atc import webhook_recovery
+from atc.store import retention
 from atc.store import webhook_recovery as recovery_store
 from tests.world import APP, World
 
 NOW = dt.datetime(2026, 12, 5, 12, tzinfo=dt.UTC)
+FAR_FUTURE = NOW + dt.timedelta(days=365)
 
 
 def _delivery(
@@ -211,21 +213,61 @@ def test_request_cap_and_give_up_are_durable(api, fake, caplog):
     assert "guid=always-fails event=issues" in caplog.text
 
 
-def test_one_app_list_failure_does_not_stop_other_apps(api, fake):
+def test_one_app_list_failure_does_not_stop_other_apps(api, fake, monkeypatch):
     fake.hook_delivery_errors = 1
     fake.hook_deliveries["coder"] = [_delivery(81, "coder-failure")]
+    monkeypatch.setattr(webhook_recovery, "_utcnow", lambda: FAR_FUTURE)
 
-    assert webhook_recovery.run_once(api.app.state.services) == 1
+    assert webhook_recovery.run_once(api.app.state.services, now=NOW) == 1
     assert fake.hook_redeliveries == [("coder", 81)]
 
 
-def test_one_app_rate_limit_does_not_stop_other_apps(api, fake):
+def test_one_app_rate_limit_does_not_stop_other_apps(api, fake, monkeypatch):
     fake.hook_delivery_errors = 1
     fake.hook_delivery_error_status = 429
     fake.hook_deliveries["coder"] = [_delivery(82, "coder-after-limit")]
+    monkeypatch.setattr(webhook_recovery, "_utcnow", lambda: FAR_FUTURE)
 
-    assert webhook_recovery.run_once(api.app.state.services) == 1
+    assert webhook_recovery.run_once(api.app.state.services, now=NOW) == 1
     assert fake.hook_redeliveries == [("coder", 82)]
+
+
+def test_retention_prunes_only_finished_recovery_rows_past_boundary(api):
+    assert webhook_recovery.LOOKBACK.days < retention.WEBHOOK_RECOVERY_DAYS
+    api.db.execute(
+        """
+        INSERT INTO webhook_redeliveries (
+            app, delivery_guid, delivery_id, event, original_delivered_at,
+            status, updated_at
+        ) VALUES
+            ('atc', 'old-success', 91, 'issues', CURRENT_TIMESTAMP,
+             'succeeded', CURRENT_TIMESTAMP - INTERVAL '31 days'),
+            ('atc', 'old-processed', 92, 'issues', CURRENT_TIMESTAMP,
+             'processed', CURRENT_TIMESTAMP - INTERVAL '31 days'),
+            ('atc', 'old-gave-up', 93, 'issues', CURRENT_TIMESTAMP,
+             'gave_up', CURRENT_TIMESTAMP - INTERVAL '31 days'),
+            ('atc', 'inside-boundary', 94, 'issues', CURRENT_TIMESTAMP,
+             'succeeded', CURRENT_TIMESTAMP - INTERVAL '29 days'),
+            ('atc', 'old-pending', 95, 'issues', CURRENT_TIMESTAMP,
+             'pending', CURRENT_TIMESTAMP - INTERVAL '31 days'),
+            ('atc', 'recent-pending', 96, 'issues', CURRENT_TIMESTAMP,
+             'pending', CURRENT_TIMESTAMP - INTERVAL '1 day')
+        """
+    )
+
+    assert retention.prune(api.db, event_days=90, batch=2)["webhook_redeliveries"] == 2
+    assert retention.prune(api.db, event_days=90, batch=2)["webhook_redeliveries"] == 1
+    assert retention.prune(api.db, event_days=90, batch=2)["webhook_redeliveries"] == 0
+    with api.db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT delivery_guid, status FROM webhook_redeliveries "
+            "ORDER BY delivery_guid"
+        ).fetchall()
+    assert [(row["delivery_guid"], row["status"]) for row in rows] == [
+        ("inside-boundary", "succeeded"),
+        ("old-pending", "pending"),
+        ("recent-pending", "pending"),
+    ]
 
 
 def test_redelivery_post_failure_is_bounded_and_retried_after_backoff(api, fake):
