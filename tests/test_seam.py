@@ -19,9 +19,11 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import socket
 import stat
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -143,6 +145,55 @@ def _git(cwd, *args):
     return subprocess.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def _git_daemon(root: pathlib.Path, origin: pathlib.Path, request) -> str:
+    """Serve one throwaway origin over loopback without allowing file transport."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+
+    daemon = subprocess.Popen(
+        [
+            "git",
+            "daemon",
+            "--reuseaddr",
+            "--export-all",
+            "--enable=receive-pack",
+            "--listen=127.0.0.1",
+            f"--port={port}",
+            f"--base-path={root}",
+            str(origin),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def stop() -> None:
+        if daemon.poll() is None:
+            daemon.terminate()
+        try:
+            daemon.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            daemon.kill()
+            daemon.communicate()
+
+    request.addfinalizer(stop)
+    url = f"git://127.0.0.1:{port}/{origin.relative_to(root).as_posix()}"
+    for _ in range(100):
+        probe = subprocess.run(
+            ["git", "ls-remote", url, "refs/heads/main"],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 0:
+            return url
+        if daemon.poll() is not None:
+            _, error = daemon.communicate()
+            raise RuntimeError(f"git daemon exited before serving the seam: {error}")
+        time.sleep(0.02)
+    raise RuntimeError(f"git daemon did not serve the seam origin: {probe.stderr}")
 
 
 def _runner(api, world, executors):
@@ -270,7 +321,9 @@ def test_a_webhook_review_runs_on_the_runner_and_posts_once(api, tmp_path):
     assert world.state(job["job_id"])["state"] == "succeeded"
 
 
-def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(api, tmp_path, monkeypatch):
+def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(
+    api, tmp_path, monkeypatch, request
+):
     from autop_runner.config import RunnerConfig
     from autop_runner.executor import publication
     from autop_runner.executor.implement import make_implement_executor
@@ -307,9 +360,10 @@ def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(api, tmp_path, monkey
     _git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
     _git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
     _git(seed, "push", "-q", "origin", "main")
+    origin_url = _git_daemon(tmp_path, origin, request)
     clone = tmp_path / "ws" / "app"
     clone.parent.mkdir()
-    _git(clone.parent, "clone", "-q", str(origin), str(clone))
+    _git(clone.parent, "clone", "-q", origin_url, str(clone))
     _git(clone, "remote", "set-head", "origin", "main")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
