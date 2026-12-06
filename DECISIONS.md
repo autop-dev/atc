@@ -3,6 +3,22 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #22 — exercise the production Git transport allowlist
+
+### 2026-12-06 — Serve the seam origin over loopback HTTPS
+
+Use Git smart HTTP behind a loopback-only TLS server for the seam's throwaway
+bare origin. The test creates an ephemeral self-signed CA/server certificate,
+passes only its public certificate through `GIT_SSL_CAINFO`, and verifies
+`git ls-remote` with the runner's scrubbed production Git environment before
+starting the flow. The private key remains in pytest's temporary directory and
+neither it nor an authenticated URL is logged.
+
+Keep the runner's `GIT_ALLOW_PROTOCOL=https:ssh` and
+`protocol.file.allow=never` policy unchanged. Loopback SSH was rejected because
+it would require an sshd and host-key lifecycle in every Nightly environment;
+the HTTPS fixture needs only Git, Python, and OpenSSL already present there.
+
 ## Issue #20 — keep the seam on an allowed Git transport
 
 ### 2026-12-06 — Feature Design: serve the throwaway origin on loopback

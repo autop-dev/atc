@@ -19,11 +19,14 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import socket
+import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -141,59 +144,155 @@ def _script(path: pathlib.Path, body: str) -> pathlib.Path:
     return path
 
 
-def _git(cwd, *args):
+def _git(cwd, *args, env=None):
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", *args],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
-def _git_daemon(root: pathlib.Path, origin: pathlib.Path, request) -> str:
-    """Serve one throwaway origin over loopback without allowing file transport."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-
-    daemon = subprocess.Popen(
+def _certificate(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """Make a throwaway loopback CA/server certificate without logging its key."""
+    certificate = root / "seam.crt"
+    key = root / "seam.key"
+    subprocess.run(
         [
-            "git",
-            "daemon",
-            "--reuseaddr",
-            "--export-all",
-            "--enable=receive-pack",
-            "--listen=127.0.0.1",
-            f"--port={port}",
-            f"--base-path={root}",
-            str(origin),
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            str(key),
+            "-out",
+            str(certificate),
         ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
+        check=True,
+        capture_output=True,
     )
+    key.chmod(0o600)
+    return certificate, key
+
+
+def _git_backend_handler(root: pathlib.Path):
+    class GitBackendHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self._serve()
+
+        def do_POST(self) -> None:
+            self._serve()
+
+        def _serve(self) -> None:
+            parsed = urlsplit(self.path)
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            env = {
+                name: os.environ[name]
+                for name in ("HOME", "LANG", "LC_ALL", "PATH", "TMPDIR")
+                if name in os.environ
+            }
+            env.update(
+                {
+                    "GIT_PROJECT_ROOT": str(root),
+                    "GIT_HTTP_EXPORT_ALL": "1",
+                    "PATH_INFO": parsed.path,
+                    "QUERY_STRING": parsed.query,
+                    "REQUEST_METHOD": self.command,
+                    "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                    "CONTENT_LENGTH": str(length),
+                    "REMOTE_ADDR": self.client_address[0],
+                    "SERVER_PROTOCOL": self.protocol_version,
+                }
+            )
+            result = subprocess.run(
+                ["git", "http-backend"],
+                input=body,
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            headers, separator, response = result.stdout.partition(b"\r\n\r\n")
+            if not separator:
+                headers, separator, response = result.stdout.partition(b"\n\n")
+            if result.returncode != 0 or not separator:
+                self.send_error(500, "git http-backend failed")
+                return
+            status = 200
+            response_headers = []
+            for line in headers.decode("latin-1").splitlines():
+                name, value = line.split(":", 1)
+                if name.lower() == "status":
+                    status = int(value.strip().split(" ", 1)[0])
+                elif name.lower() != "content-length":
+                    response_headers.append((name, value.strip()))
+            self.send_response(status)
+            for name, value in response_headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, _format, *_args) -> None:
+            pass
+
+    return GitBackendHandler
+
+
+def _https_origin(
+    root: pathlib.Path, origin: pathlib.Path, request
+) -> tuple[str, dict]:
+    """Serve one throwaway origin through the production HTTPS allowlist."""
+    from autop_runner import gitenv
+
+    certificate, key = _certificate(root)
+    _git(origin, "config", "http.receivepack", "true")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _git_backend_handler(root))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
 
     def stop() -> None:
-        if daemon.poll() is None:
-            daemon.terminate()
-        try:
-            daemon.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            daemon.kill()
-            daemon.communicate()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
     request.addfinalizer(stop)
-    url = f"git://127.0.0.1:{port}/{origin.relative_to(root).as_posix()}"
+    url = (
+        f"https://127.0.0.1:{server.server_port}/{origin.relative_to(root).as_posix()}"
+    )
+    git_env = gitenv.runner_git_env(
+        {
+            "PATH": os.environ["PATH"],
+            "HOME": str(root),
+            "GIT_SSL_CAINFO": str(certificate),
+        }
+    )
     for _ in range(100):
         probe = subprocess.run(
             ["git", "ls-remote", url, "refs/heads/main"],
+            env=git_env,
             capture_output=True,
             text=True,
         )
         if probe.returncode == 0:
-            return url
-        if daemon.poll() is not None:
-            _, error = daemon.communicate()
-            raise RuntimeError(f"git daemon exited before serving the seam: {error}")
+            return url, git_env
         time.sleep(0.02)
-    raise RuntimeError(f"git daemon did not serve the seam origin: {probe.stderr}")
+    raise RuntimeError(f"HTTPS origin did not serve the seam: {probe.stderr}")
 
 
 def _runner(api, world, executors):
@@ -360,11 +459,11 @@ def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(
     _git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
     _git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
     _git(seed, "push", "-q", "origin", "main")
-    origin_url = _git_daemon(tmp_path, origin, request)
+    origin_url, git_env = _https_origin(tmp_path, origin, request)
     clone = tmp_path / "ws" / "app"
     clone.parent.mkdir()
-    _git(clone.parent, "clone", "-q", origin_url, str(clone))
-    _git(clone, "remote", "set-head", "origin", "main")
+    _git(clone.parent, "clone", "-q", origin_url, str(clone), env=git_env)
+    _git(clone, "remote", "set-head", "origin", "main", env=git_env)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     _script(bin_dir / "gh", FAKE_GH_IMPLEMENT)
@@ -377,6 +476,7 @@ def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(
         "GIT_AUTHOR_EMAIL": "a@a",
         "GIT_COMMITTER_NAME": "agent",
         "GIT_COMMITTER_EMAIL": "a@a",
+        "GIT_SSL_CAINFO": git_env["GIT_SSL_CAINFO"],
     }
     config = RunnerConfig.from_dict(
         {
