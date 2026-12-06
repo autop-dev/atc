@@ -3,6 +3,23 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #20 — keep the seam on an allowed Git transport
+
+### 2026-12-06 — Feature Design: serve the throwaway origin on loopback
+
+Keep the runner's `protocol.file.allow=never` hardening unchanged and expose
+only the seam test's temporary bare repository through a short-lived `git
+daemon` bound to `127.0.0.1`. The daemon exports only the test's temporary bare
+repository and enables receive-pack so the real runner can perform its
+remote-head reads, fetches, and the scripted coder's constrained push over
+`git://`; a pytest finalizer always stops it. The URL contains neither
+credentials nor tokens.
+
+Regression coverage uses that URL as the workspace clone's `origin`, while
+retaining the bare repository for direct post-run assertions. Rejected: a
+test-only runner escape hatch for file transport, because the seam can exercise
+the production hardening unchanged over a transport it already permits.
+
 ## Issue #474 — declared CI gates wait for missing runs
 
 ### 2026-12-02 — Do not dispatch a workflow for an absent check
