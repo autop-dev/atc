@@ -144,7 +144,8 @@ def test_approve_new_and_revoked_accounts_and_keep_waitlist_contract(api):
     _pending(api, 302, "new-members-route")
     created = admin.post(f"{MEMBERS}/pending/302/approve")
     assert created.status_code == 200
-    assert created.json()["created"] is True
+    created_body = created.json()
+    assert created_body["created"] is True
     created_row = next(
         row
         for row in admin.get(MEMBERS).json()["approved"]
@@ -186,16 +187,42 @@ def test_approve_new_and_revoked_accounts_and_keep_waitlist_contract(api):
         waiting = conn.execute(
             "SELECT 1 FROM waitlist WHERE github_user_id = 303"
         ).fetchone()
-        audit = conn.execute(
+        created_audits = conn.execute(
             "SELECT detail FROM audit_log WHERE action = 'waitlist.admitted' "
-            "AND tenant_id = %s ORDER BY id DESC LIMIT 1",
+            "AND tenant_id = %s ORDER BY id",
+            (created_body["tenant_id"],),
+        ).fetchall()
+        restored_audits = conn.execute(
+            "SELECT detail FROM audit_log WHERE action = 'waitlist.admitted' "
+            "AND tenant_id = %s ORDER BY id",
             (restored.me["tenant"]["id"],),
-        ).fetchone()
+        ).fetchall()
     assert tenant["access_level"] == "member"
     assert str(admission["admitted_by"]) == admin.me["tenant"]["id"]
     assert waiting is None
-    assert audit["detail"]["restored"] is True
-    assert audit["detail"]["created"] is False
+    assert len(created_audits) == 1
+    assert created_audits[0]["detail"] == {
+        "actor": admin.me["tenant"]["id"],
+        "target": created_body["tenant_id"],
+        "from": "pending",
+        "to": "member",
+        "github_user_id": 302,
+        "login": "new-members-route",
+        "admitted_by_tenant_id": admin.me["tenant"]["id"],
+        "created": True,
+    }
+    assert len(restored_audits) == 1
+    assert restored_audits[0]["detail"] == {
+        "actor": admin.me["tenant"]["id"],
+        "target": restored.me["tenant"]["id"],
+        "from": "pending",
+        "to": "member",
+        "github_user_id": 303,
+        "login": "restored",
+        "admitted_by_tenant_id": admin.me["tenant"]["id"],
+        "created": False,
+        "restored": True,
+    }
 
 
 def test_level_changes_refusals_unchanged_and_audit(api):

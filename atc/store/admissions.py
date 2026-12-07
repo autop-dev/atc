@@ -118,6 +118,10 @@ class AdmissionStore:
             )
             if created or restored:
                 detail = {
+                    "actor": admin_tenant_id,
+                    "target": tenant.id,
+                    "from": "pending",
+                    "to": tenant.access_level,
                     "github_user_id": github_user_id,
                     "login": tenant.login,
                     "admitted_by_tenant_id": admin_tenant_id,

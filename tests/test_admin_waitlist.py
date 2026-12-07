@@ -189,6 +189,10 @@ def test_grant_creates_tenant_admission_and_next_sign_in(api):
     assert str(audits[0]["tenant_id"]) == body["tenant_id"]
     assert audits[0]["workspace_id"] is None
     assert audits[0]["detail"] == {
+        "actor": admin.me["tenant"]["id"],
+        "target": body["tenant_id"],
+        "from": "pending",
+        "to": "member",
         "github_user_id": 4242,
         "login": "carol",
         "admitted_by_tenant_id": admin.me["tenant"]["id"],
