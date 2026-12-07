@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any, Literal
 
@@ -139,6 +140,23 @@ class ProjectMemberStore:
         """Revoke once; return whether membership changed."""
         return self._change("revoke", project_id, target_tenant_id, actor_tenant_id)[1]
 
+    def revoke_in(
+        self,
+        conn: Any,
+        project_id: str,
+        target_tenant_id: str,
+        *,
+        actor_tenant_id: str,
+    ) -> bool:
+        """Revoke on a caller-owned transaction."""
+        return self._change(
+            "revoke",
+            project_id,
+            target_tenant_id,
+            actor_tenant_id,
+            conn=conn,
+        )[1]
+
     def _change(
         self,
         transition: Literal["grant", "revoke"],
@@ -147,6 +165,7 @@ class ProjectMemberStore:
         actor_tenant_id: str,
         *,
         login: str | None = None,
+        conn: Any | None = None,
     ) -> tuple[str, bool]:
         project_id = _uuid(project_id)
         target_tenant_id = None if login is not None else _uuid(target_tenant_id)
@@ -156,7 +175,10 @@ class ProjectMemberStore:
         if (target_tenant_id is None and login is None) or actor_tenant_id is None:
             raise NotFound("identity does not exist")
 
-        with self.db.transaction() as conn:
+        transaction = (
+            self.db.transaction() if conn is None else contextlib.nullcontext(conn)
+        )
+        with transaction as conn:
             context = conn.execute(
                 """
                 SELECT w.tenant_id AS owner_tenant_id,

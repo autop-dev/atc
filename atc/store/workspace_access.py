@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any, Literal
 
@@ -212,6 +213,27 @@ class WorkspaceAccessStore:
             reason=reason,
         )
 
+    def revoke_viewer_in(
+        self,
+        conn: Any,
+        workspace_id: str,
+        target_tenant_id: str,
+        *,
+        owner_github_user_id: int,
+        operator: str,
+        reason: str,
+    ) -> bool:
+        """Revoke Viewer access on a caller-owned transaction."""
+        return self._change(
+            "revoke",
+            workspace_id,
+            target_tenant_id,
+            owner_github_user_id=owner_github_user_id,
+            operator=operator,
+            reason=reason,
+            conn=conn,
+        )
+
     def _change(
         self,
         transition: Literal["grant", "revoke"],
@@ -221,6 +243,7 @@ class WorkspaceAccessStore:
         owner_github_user_id: int,
         operator: str,
         reason: str,
+        conn: Any | None = None,
     ) -> bool:
         workspace_id = _uuid(workspace_id)
         target_tenant_id = _uuid(target_tenant_id)
@@ -229,7 +252,10 @@ class WorkspaceAccessStore:
         operator = _audit_text(operator, "operator", 100)
         reason = _audit_text(reason, "reason", 500)
 
-        with self.db.transaction() as conn:
+        transaction = (
+            self.db.transaction() if conn is None else contextlib.nullcontext(conn)
+        )
+        with transaction as conn:
             owner = conn.execute(
                 """
                 SELECT w.tenant_id, t.github_user_id

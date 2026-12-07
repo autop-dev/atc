@@ -56,6 +56,7 @@ class AdmissionStore:
             if waiting is None:
                 raise NotFound("waitlist entry does not exist")
 
+            restored = waiting["revoked_tenant_id"] is not None
             row = conn.execute(
                 """
                 INSERT INTO tenants
@@ -75,7 +76,20 @@ class AdmissionStore:
                 ),
             ).fetchone()
             created = row is not None
-            if row is None:
+            if restored:
+                row = conn.execute(
+                    """
+                    UPDATE tenants SET access_level = 'member',
+                                       updated_at = CURRENT_TIMESTAMP
+                     WHERE id = %s AND github_user_id = %s
+                       AND access_level = 'pending'
+                 RETURNING *
+                    """,
+                    (waiting["revoked_tenant_id"], github_user_id),
+                ).fetchone()
+                if row is None:
+                    raise NotFound("waitlist entry does not exist")
+            elif row is None:
                 row = conn.execute(
                     "SELECT * FROM tenants WHERE github_user_id = %s",
                     (github_user_id,),
@@ -102,7 +116,15 @@ class AdmissionStore:
             conn.execute(
                 "DELETE FROM waitlist WHERE github_user_id = %s", (github_user_id,)
             )
-            if created:
+            if created or restored:
+                detail = {
+                    "github_user_id": github_user_id,
+                    "login": tenant.login,
+                    "admitted_by_tenant_id": admin_tenant_id,
+                    "created": created,
+                }
+                if restored:
+                    detail["restored"] = True
                 conn.execute(
                     """
                     INSERT INTO audit_log (workspace_id, tenant_id, action, detail)
@@ -110,14 +132,7 @@ class AdmissionStore:
                     """,
                     (
                         tenant.id,
-                        Jsonb(
-                            {
-                                "github_user_id": github_user_id,
-                                "login": tenant.login,
-                                "admitted_by_tenant_id": admin_tenant_id,
-                                "created": True,
-                            }
-                        ),
+                        Jsonb(detail),
                     ),
                 )
         return Admitted(tenant=tenant, created=created)

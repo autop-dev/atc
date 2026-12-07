@@ -451,6 +451,23 @@
         "title": "LeaseRef",
         "type": "object"
       },
+      "LevelBody": {
+        "properties": {
+          "access_level": {
+            "enum": [
+              "member",
+              "admin"
+            ],
+            "title": "Access Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_level"
+        ],
+        "title": "LevelBody",
+        "type": "object"
+      },
       "LimitBody": {
         "properties": {
           "project_max_jobs": {
@@ -1633,6 +1650,168 @@
           }
         },
         "summary": "Register"
+      }
+    },
+    "/api/v1/admin/members": {
+      "get": {
+        "operationId": "members_api_v1_admin_members_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "title": "Response Members Api V1 Admin Members Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Members"
+      }
+    },
+    "/api/v1/admin/members/pending/{github_user_id}/approve": {
+      "post": {
+        "operationId": "approve_api_v1_admin_members_pending__github_user_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "github_user_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "title": "Github User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Approve Api V1 Admin Members Pending  Github User Id  Approve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve"
+      }
+    },
+    "/api/v1/admin/members/{tenant_id}/level": {
+      "put": {
+        "operationId": "set_level_api_v1_admin_members__tenant_id__level_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LevelBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Level Api V1 Admin Members  Tenant Id  Level Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Level"
+      }
+    },
+    "/api/v1/admin/members/{tenant_id}/revoke": {
+      "post": {
+        "operationId": "revoke_api_v1_admin_members__tenant_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Revoke Api V1 Admin Members  Tenant Id  Revoke Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke"
       }
     },
     "/api/v1/admin/waitlist": {
