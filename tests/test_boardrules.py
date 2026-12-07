@@ -459,6 +459,13 @@ def test_unblock_open_blocker_leaves_card_alone():
     assert rules.rule_unblock([c], native={}, states={"o/r#5": "OPEN"}) == []
 
 
+def test_ready_blocker_unblocks_blocked_card():
+    c = card(number=1, status="Blocked", body="Blocked-by: o/r#5")
+    assert rules.rule_unblock(
+        [c], native={}, states={"o/r#5": "OPEN"}, ready={"o/r#5"}
+    ) == [("set_status", "c1", "Todo"), ("unblocked", "o/r#1")]
+
+
 def test_unblock_unknown_state_fails_safe():
     """A blocker whose state we could not fetch NEVER unblocks the card."""
     c = card(number=1, status="Blocked", body="Blocked-by: o/r#5")
@@ -482,6 +489,28 @@ def test_todo_with_open_structured_blocker_is_moved_to_blocked():
         ("set_status", c["card_id"], "Blocked"),
         ("blocked", "o/r#6", ("o/receiver#61",)),
     ]
+
+
+def test_ready_blocker_does_not_block_todo():
+    c = card(number=6, body="Blocked-by: o/receiver#61")
+    blockers = rules.open_blockers(
+        [c],
+        native={},
+        states={"o/receiver#61": "OPEN"},
+        ready={"o/receiver#61"},
+    )
+    assert blockers == {}
+    assert rules.rule_block_todo([c], blockers=blockers) == []
+
+
+def test_unlabelled_or_unknown_blocker_stays_open():
+    c = card(number=6, body="Blocked-by: o/receiver#61")
+    expected = {"o/r#6": ("o/receiver#61",)}
+    assert (
+        rules.open_blockers([c], native={}, states={"o/receiver#61": "OPEN"})
+        == expected
+    )
+    assert rules.open_blockers([c], native={}, states={}) == expected
 
 
 def test_unknown_todo_blocker_state_fails_safe():
@@ -855,6 +884,21 @@ def test_finalize_epic_deferred_by_open_blockers():
     family = epic_family()
     fx = rules.rule_finalize_epic(family, blockers={"o/r#9": ("o/r#22",)})
     assert fx == [("note", "o/r#9: finalize deferred — open blockers: o/r#22")]
+
+
+def test_ready_blocker_of_an_epic_still_defers_finalize():
+    family = epic_family()
+    epic = family[0]
+    blockers = rules.open_blockers(
+        [epic],
+        native={epic["ref"]: ["o/r#22"]},
+        states={"o/r#22": "OPEN"},
+        ready={"o/r#22"},
+    )
+    assert blockers == {epic["ref"]: ("o/r#22",)}
+    assert rules.rule_finalize_epic(family, blockers=blockers) == [
+        ("note", "o/r#9: finalize deferred — open blockers: o/r#22")
+    ]
 
 
 def test_finalize_epic_direct_ship_close_also_deferred_by_blockers():

@@ -11,8 +11,19 @@ from atc.store import intake
 from atc.store.leases import OUTCOMES, LeaseStore
 
 UNKNOWN = "could not verify implementation holds"
+READY_LABEL = "release-ready"
 _LINE = re.compile(r"^\s*blocked[- ]by:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
+
+
+def _ready(row) -> bool | None:
+    labels = row.get("labels") if isinstance(row, dict) else None
+    if not isinstance(labels, list) or any(
+        not isinstance(label, dict) or not isinstance(label.get("name"), str)
+        for label in labels
+    ):
+        return None
+    return READY_LABEL in {label["name"] for label in labels}
 
 
 def reason(read, repo: str, issue: int, question_label="blocked-on-question") -> str:
@@ -43,6 +54,11 @@ def reason(read, repo: str, issue: int, question_label="blocked-on-question") ->
             if not isinstance(row, dict) or row.get("state") not in {"open", "closed"}:
                 return UNKNOWN
             if row["state"] == "open":
+                ready = _ready(row)
+                if ready is None:
+                    return UNKNOWN
+                if ready:
+                    continue
                 return "open native implementation dependency"
     refs = {
         (owner_repo or repo, int(number))
@@ -61,6 +77,11 @@ def reason(read, repo: str, issue: int, question_label="blocked-on-question") ->
         }:
             return UNKNOWN
         if dependency["state"] == "open":
+            ready = _ready(dependency)
+            if ready is None:
+                return UNKNOWN
+            if ready:
+                continue
             return f"open implementation dependency {owner_repo}#{number}"
     return ""
 

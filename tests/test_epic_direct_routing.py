@@ -7,7 +7,6 @@ import pytest
 from atc import protocol
 from atc.db import Rejected
 from atc.flows import epic, epic_routing, implement
-from atc.github.client import GitHubError
 from atc.store import WorkspaceStore
 from tests.conftest import requires_db
 from tests.test_sweep import SCHEDULED, issue, jobs, run_sweep
@@ -169,95 +168,46 @@ def test_a_second_story_in_a_direct_repo_escalates_on_the_epic(family):
     assert not jobs(world.api, "implement")
 
 
-@pytest.mark.parametrize("kind", ["body", "native", "unreadable"])
-def test_a_direct_story_blocking_a_sibling_is_refused(family, monkeypatch, kind):
+def test_direct_story_that_blocks_a_sibling_routes_to_the_default_branch(
+    family, monkeypatch
+):
     fake = family[0].api.fake
     sibling = fake.subs[("acme/control", 1)][1]
-    if kind == "body":
-        sibling["body"] += "\nBlocked-by: acme/docs#5"
-    elif kind == "native":
-        fake.dependencies[("acme/api", 6)] = [
-            {
-                "number": 5,
-                "repository_url": "https://api.github.com/repos/acme/docs",
-            }
-        ]
-    else:
-        github = family[0].api.app.state.services.github
-        request = github.request
-
-        def fail(method, path, **kwargs):
-            if path.endswith("/dependencies/blocked_by"):
-                raise GitHubError(503, "unavailable")
-            return request(method, path, **kwargs)
-
-        monkeypatch.setattr(github, "request", fail)
-    message = (
-        "epic-base: sibling blockers unreadable"
-        if kind == "unreadable"
-        else "epic-base: direct story blocks a sibling in another repository"
-    )
-    with pytest.raises(Rejected, match=message):
-        _build(family)
-
-
-def test_sweep_refusal_for_cross_repo_blocker_stays_todo_and_escalates_once(family):
-    world, _story, _api_story, parent = family
-    fake = world.api.fake
-    fake.subs[("acme/control", 1)][1]["body"] += "\nBlocked-by: acme/docs#5"
-    fake.add_card("acme", 1, "acme/control", 1, status="Todo")
-    fake.add_card("acme", 1, "acme/docs", 5, status="Todo")
-
-    report = run_sweep(world)
-
-    assert fake.card("acme", 1, "acme/docs", 5)["status"] == "Todo"
-    assert jobs(world.api, "implement") == []
-    trace = next(row for row in report["trace"] if row["ref"] == "acme/docs#5")
-    refusal = "epic-base: direct story blocks a sibling in another repository"
-    assert (trace["decision"], trace["reason"]) == ("refused", refusal)
-    escalations = [
-        action
-        for action in world.actions()
-        if action["kind"] == "escalate"
-        and action["payload"]["policy_id"] == "implement-epic-base-refused"
+    sibling["body"] += "\nBlocked-by: acme/docs#5"
+    fake.dependencies[("acme/api", 6)] = [
+        {
+            "number": 5,
+            "repository_url": "https://api.github.com/repos/acme/docs",
+        }
     ]
-    assert len(escalations) == 1
-    assert escalations[0]["number"] == 5
-    with world.api.db.transaction() as conn:
-        console = conn.execute(
-            "SELECT scope, status, evidence FROM escalations "
-            "WHERE workspace_id = %s AND reason = %s",
-            (world.workspace_id, "implement-epic-base-refused"),
-        ).fetchall()
-    assert len(console) == 1
-    assert console[0]["scope"] == "issue:acme/docs#5"
-    assert console[0]["status"] == "open"
-    assert refusal in console[0]["evidence"]["reason"]
-    comments = fake.comments[("acme/docs", 5)]
-    assert len(comments) == 1
-    assert refusal in comments[0]["body"]
-    assert "Remove the cross-repository blocker" in comments[0]["body"]
-    assert "integration epic with `Release order:`" in comments[0]["body"]
-    assert {label["name"] for label in fake.issues[("acme/docs", 5)]["labels"]} >= {
-        "needs-human"
-    }
+    github = family[0].api.app.state.services.github
+    request = github.request
 
-    run_sweep(world)
+    def no_sibling_blocker_read(method, path, **kwargs):
+        if path == "/repos/acme/api/issues/6/dependencies/blocked_by":
+            raise AssertionError("routing read the sibling's blockers")
+        return request(method, path, **kwargs)
 
-    assert len(fake.comments[("acme/docs", 5)]) == 1
-    assert (
-        len(
-            [
-                action
-                for action in world.actions()
-                if action["kind"] == "escalate"
-                and action["payload"]["policy_id"] == "implement-epic-base-refused"
-            ]
-        )
-        == 1
-    )
-    assert fake.card("acme", 1, "acme/docs", 5)["status"] == "Todo"
-    assert {label["name"] for label in parent["labels"]} == {"epic", "autop"}
+    monkeypatch.setattr(github, "request", no_sibling_blocker_read)
+    packet = _build(family).packet
+    assert packet["base"] is None
+    assert packet["epic"] == "acme/control#1"
+
+
+def test_direct_story_with_an_out_of_project_sibling_is_refused(family, monkeypatch):
+    sibling = family[0].api.fake.subs[("acme/control", 1)][1]
+    sibling["repository_url"] = "https://api.github.com/repos/other/api"
+    github = family[0].api.app.state.services.github
+    request = github.request
+
+    def no_sibling_blocker_read(method, path, **kwargs):
+        if path.endswith("/dependencies/blocked_by"):
+            raise AssertionError("routing read a sibling's blockers")
+        return request(method, path, **kwargs)
+
+    monkeypatch.setattr(github, "request", no_sibling_blocker_read)
+    with pytest.raises(Rejected, match="sibling repository outside project"):
+        _build(family)
 
 
 def _context(family):

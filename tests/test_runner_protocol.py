@@ -32,6 +32,7 @@ from atc.protocol import (
     PROTOCOL_MAX,
     PROTOCOL_MIN,
     READ_REPOS,
+    READY_BLOCKER,
     REPAIR_SPEC,
     REVIEW_ARBITRATION,
     REVIEW_SPEC,
@@ -162,7 +163,7 @@ def test_disjoint_protocol_is_426_with_ranges_only(runner_world):
     assert _job_state(alice, job["id"]) == "queued"
 
 
-def test_protocol_range_is_16_to_34():
+def test_protocol_maximum_is_35_and_minimum_unchanged():
     """Spec 027 FR-007 raised the floor to 16, the claim reply's
     `git_identity`; control spec 023 took 17 (post-release analysis); spec 029
     took 18, the runtime login state; control spec 035 took 19, the
@@ -172,7 +173,8 @@ def test_protocol_range_is_16_to_34():
     interactive claim slot (the spec names 19, taken by spec 035 first). The
     Default-branch pinned review specs took 32, so spec 079's read-repository
     packets use the next version, 33; spec 086's optional Autop-blocker
-    evidence and spec 087's runner tool reports raise the ceiling to 34. The
+    evidence and spec 087's runner tool reports raised the ceiling to 34;
+    control spec 098's release-ready blocker policy raises it to 35. The
     history below it (service information 8, DECISIONS.md S005; the spec on
     pre-review and PR repairs 13, C39; the approval gate 14, control spec 018;
     the ci_fix classification 15, control spec 020) is still what every
@@ -186,7 +188,8 @@ def test_protocol_range_is_16_to_34():
     assert EPIC_DIRECT == 31
     assert REVIEW_SPEC == 32
     assert READ_REPOS == 33
-    assert PROTOCOL_MAX == RUNNER_TOOLS == AUTOP_BLOCKERS == 34
+    assert PROTOCOL_MAX == READY_BLOCKER == 35
+    assert RUNNER_TOOLS == AUTOP_BLOCKERS == 34
     assert AUTHORING == 23
     assert SETUP_TURN == 25
     assert (HUMAN_FOLLOWUPS, RUNTIME_AUTH) == (17, 18)
@@ -240,6 +243,25 @@ def test_only_protocol_33_can_claim_a_read_repos_packet(runner_world):
     claimed = current.claim(protocol_max=33).json()["job"]
     assert claimed["job_id"] == job.id
     assert claimed["protocol"] == READ_REPOS
+
+
+def test_claim_below_35_is_not_offered_a_ready_blocker_job(runner_world):
+    api, alice, project = runner_world
+    job = dataclasses.replace(
+        f.job(project, repo_id=API_REPO["id"]),
+        packet={
+            "repo": "acme/api",
+            "min_protocol": READY_BLOCKER,
+        },
+    )
+    job = JobStore(api.db, alice.workspace_id).create_job(job)
+    _info, old = _enrolled(api, alice, "old34", protocol_max=34)
+    assert old.claim(protocol_max=34).json()["job"] is None
+    assert _job_state(alice, job.id) == "queued"
+    _info, current = _enrolled(api, alice, "current35", protocol_max=35)
+    claimed = current.claim(protocol_max=35).json()["job"]
+    assert claimed["job_id"] == job.id
+    assert claimed["protocol"] == READY_BLOCKER
 
 
 def test_protocol_29_runner_claims_an_ungated_pre_review(api):

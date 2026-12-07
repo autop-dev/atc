@@ -788,7 +788,7 @@ def test_pre_review_packet_keys_unchanged(api):
         "bots",
         "node_id",
     }
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 34)
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 35)
 
 
 def test_pre_review_packet_carries_the_final_reviews_skip_files(api):

@@ -62,6 +62,7 @@ from atc.flows import (
     implement,
     pr_linkage,
     reap,
+    release_ready,
     suppression,
     timeout_handoff,
 )
@@ -271,8 +272,8 @@ class Sweep:
         refs = rules.blocker_refs(cards, native).union(
             *(rules.card_blocker_refs(c, native) for c, _repo, _pr, _sha in gated)
         )
-        states, human_tasks = boardsnap.ref_details(gh, token, refs)
-        blockers = rules.open_blockers(cards, native=native, states=states)
+        states, human_tasks, ready = boardsnap.ref_details(gh, token, refs)
+        blockers = rules.open_blockers(cards, native=native, states=states, ready=ready)
         previous = self._previous_holds()
         with self.svc.database().transaction() as conn:
             handoffs = timeout_handoff.load(
@@ -294,6 +295,7 @@ class Sweep:
                 released=released,
                 unread=unread,
                 held=held,
+                ready=ready,
             ),
             *rules.rule_update_stale_prs(cards, rows),
             *rules.rule_finalize_epic(
@@ -365,6 +367,7 @@ class Sweep:
         # Before the merge pass: a gate that turned pending holds this
         # sweep's merge_consider already.
         epic_release_hold.sweep_holds(self, direct)
+        release_ready.sweep_labels(self, cards)
         self._deploy_gates(gated, native, states)
         self._findings_gates(gated, states)
         self._merge_and_replay(rows)
@@ -633,14 +636,7 @@ class Sweep:
     @staticmethod
     def _epic_base_explanation(refusal: str) -> str:
         """The exact routing refusal and the action that can resolve it."""
-        if refusal == (
-            "epic-base: direct story blocks a sibling in another repository"
-        ):
-            fix = (
-                "Remove the cross-repository blocker and hold the sibling without "
-                "`autop`, or make the epic an integration epic with `Release order:`."
-            )
-        elif refusal == "epic-base: direct repository has more than one story":
+        if refusal == "epic-base: direct repository has more than one story":
             fix = (
                 "Combine that repository's direct work into one story, or make the "
                 "repository an integration repository."
