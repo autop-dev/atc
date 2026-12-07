@@ -19,7 +19,14 @@ from atc.store import actions as store_actions
 from atc.store.authoring import AuthoringStore
 from atc.store.workspace import WorkspaceStore
 from tests.conftest import requires_db
-from tests.test_authoring_filing import PATH, SHA, SPEC_TEXT, _proposal, _proposed
+from tests.test_authoring_filing import (
+    PATH,
+    SHA,
+    SPEC_TEXT,
+    _proposal,
+    _proposed,
+    _story,
+)
 from tests.world import World
 
 BASE = "c" * 40
@@ -108,7 +115,7 @@ def test_a_confirmed_proposal_is_filed_in_order_once(chat):
     w.run_actions()
     writes = [(x["what"], x["repo"]) for x in w.writes() if x["what"] != "label"]
     creates = w.writes("create_issue")
-    # S4.2: the epic, its branches, its stories P1 first, the standalone item,
+    # S4.2: the epic, its direct stories P1 first, the standalone item,
     # the links, then the authoring branch merged and deleted.
     assert [x["body"]["title"] for x in creates] == [
         "Epic: chat",
@@ -117,18 +124,19 @@ def test_a_confirmed_proposal_is_filed_in_order_once(chat):
         "Story 3",
     ]
     order = [what for what, _ in writes]
-    assert order.index("create_ref") < order.index("merges")
+    assert "create_ref" not in order
+    assert order.index("create_issue") < order.index("merges")
     assert writes[-2:] == [("merges", "acme/control"), ("delete_ref", "acme/control")]
     assert {x["app"] for x in w.writes()} == {"atc"}  # FR-030: ATC only
     epic, story1 = _issue(fake, sid, 0), _issue(fake, sid, 1)
     assert [x["name"] for x in epic["labels"]] == ["autop", "epic", "P1"]
     assert [x["name"] for x in story1["labels"]] == ["autop", "P2"]
     assert {"autop", "epic", "P1", "P2", "P3"} <= set(fake.labels["acme/app"])
-    assert "Direct repositories: acme/app" in epic["body"]
+    assert "Direct repositories: acme/app, acme/control" in epic["body"]
     assert "Integration branch:" not in story1["body"]
     assert f"Spec: acme/control@{SHA}:{PATH}#user-story-2" in story1["body"]
     story2 = _issue(fake, sid, 2)
-    assert f"Integration branch: {EPIC_BRANCH}" in story2["body"]
+    assert "Integration branch:" not in story2["body"]
     # The index blocker's line is written at create (FR-023).
     assert f"Blocked-by: acme/control#{story2['number']}" in story1["body"]
     assert "Blocked-by: acme/app#100" in story1["body"]
@@ -139,7 +147,7 @@ def test_a_confirmed_proposal_is_filed_in_order_once(chat):
     deps = fake.dependencies[("acme/app", story1["number"])]
     assert {d["id"] for d in deps} == {story2["id"], 900_100}
     assert ("acme/app", EPIC_BRANCH) not in fake.branch_heads
-    assert fake.branch_heads[("acme/control", EPIC_BRANCH)] == BASE
+    assert ("acme/control", EPIC_BRANCH) not in fake.branch_heads
     assert ("acme/control", f"authoring/{sid}") not in fake.branch_heads
     done = store.get(sid)
     assert done.state == "filed"
@@ -413,12 +421,23 @@ def test_a_refused_branch_creation_is_not_a_kept_branch(chat):
     reads as an existing branch."""
     w, _, store, _, _ = chat
     w.api.fake.refuse_create_ref = True
-    session = _confirm(chat)
+    proposal = _proposal()
+    # Two stories in this repository still require an integration branch.
+    proposal["items"].append(_story(4, "acme/control"))
+    session = _confirm(chat, proposal)
     w.run_actions()
     row = _row(w, f"authoring:{session.id}:0:branch:acme/control")
     assert row["state"] == "pending" and "422" in row["last_error"]
     assert ("acme/control", EPIC_BRANCH) not in w.api.fake.branch_heads
     assert store.get(session.id).state == "filing"
+    w.api.fake.refuse_create_ref = False
+    _due(w)
+    w.run_actions()
+    assert _row(w, row["dedup_key"])["state"] == "done"
+    assert w.api.fake.branch_heads[("acme/control", EPIC_BRANCH)] == BASE
+    order = [x["what"] for x in w.writes()]
+    assert order.index("create_ref") < order.index("merges")
+    assert store.get(session.id).state == "filed"
 
 
 @requires_db

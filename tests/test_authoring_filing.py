@@ -512,7 +512,6 @@ def test_confirm_plans_every_write_in_order_and_moves_to_filing(chat):
     planned = _planned(w)
     assert [(k, d) for k, d, _ in planned] == [
         ("authoring_issue", f"authoring:{sid}:0:issue"),
-        ("authoring_branch", f"authoring:{sid}:0:branch:acme/control"),
         ("authoring_issue", f"authoring:{sid}:2:issue"),  # P1 first
         ("authoring_issue", f"authoring:{sid}:1:issue"),
         ("authoring_issue", f"authoring:{sid}:3:issue"),
@@ -532,11 +531,11 @@ def test_confirm_plans_every_write_in_order_and_moves_to_filing(chat):
     assert f"Spec: {pin}#user-story-1" in epic["body"]
     assert epic["body"].endswith(f"Autop-authoring: {sid}/0")
     assert story["labels"] == ["autop", "P2"]
-    assert "Direct repositories: acme/app" in epic["body"]
+    assert "Direct repositories: acme/app, acme/control" in epic["body"]
     assert "Integration branch:" not in story["body"]
     assert f"Spec: {pin}#user-story-2" in story["body"]
     assert "Blocked-by: acme/app#100" in story["body"]
-    assert planned[1][2]["branch"] == "epic/042-issue-authoring-chat"
+    assert "Integration branch:" not in planned[1][2]["body"]
     story_link = next(p for _, d, p in planned if d.endswith(":1:link"))
     assert story_link["parent"] == 0
     assert story_link["blocked_by"] == [2, "acme/app#100"]
@@ -589,7 +588,7 @@ def test_a_second_confirm_plans_only_items_without_an_issue(chat):
         conn.execute(
             "UPDATE plane_actions SET state = 'done', attempts = 1, last_error = NULL "
             "WHERE dedup_key = ANY(%s)",
-            ([f"authoring:{sid}:0:issue", f"authoring:{sid}:0:branch:acme/app"],),
+            ([f"authoring:{sid}:0:issue"],),
         )
         conn.execute(
             "UPDATE plane_actions SET state = 'failed', attempts = 6, "
@@ -608,7 +607,6 @@ def test_a_second_confirm_plans_only_items_without_an_issue(chat):
     )
     # The rest re-armed in S4.2 order, after every row planned before.
     assert [a["dedup_key"] for a in rearmed] == [
-        f"authoring:{sid}:0:branch:acme/control",
         f"authoring:{sid}:2:issue",
         f"authoring:{sid}:1:issue",
         f"authoring:{sid}:3:issue",
@@ -620,7 +618,7 @@ def test_a_second_confirm_plans_only_items_without_an_issue(chat):
     assert rearmed[0]["seq"] > max(a["seq"] for a in before.values())
     assert all(a["last_error"] is None for a in rearmed)
     # The failed issue may have reached GitHub: its next claim reconciles.
-    assert [a["attempts"] for a in rearmed] == [0, 1, 0, 0, 0, 0, 0, 0]
+    assert [a["attempts"] for a in rearmed] == [1, 0, 0, 0, 0, 0, 0]
 
 
 @requires_db
