@@ -205,6 +205,18 @@ def test_sweep_skips_label_when_detail_unreadable(api, monkeypatch):
     assert "acme/app#2: release-ready check unreadable" in report["notes"]
 
 
+def test_sweep_skips_approved_pr_targeting_non_default_branch(api):
+    world = _release_ready_family(api)
+    api.fake.pulls[("acme/app", 20)]["base"]["ref"] = "develop"
+
+    run_sweep(world)
+
+    assert _ready_label_writes(api.fake) == []
+    assert "release-ready" not in {
+        label["name"] for label in api.fake.issues[("acme/app", 2)]["labels"]
+    }
+
+
 @pytest.mark.parametrize("still_approved", [True, False])
 def test_sweep_reapplies_removed_label_only_while_approved(api, still_approved):
     world = _release_ready_family(api)

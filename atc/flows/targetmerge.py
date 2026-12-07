@@ -40,6 +40,7 @@ from atc.store import actions as outbox
 _DETAIL = """
 query PullDetail($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
     pullRequest(number: $number) {
       id number title state baseRefName headRefName headRefOid isDraft
       mergeable mergeStateStatus body
@@ -89,7 +90,8 @@ def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
             bearer=token,
             what="pullRequest detail",
         )
-        pr = data["repository"]["pullRequest"]
+        repository = data["repository"]
+        pr = repository["pullRequest"]
     except (GitHubError, KeyError, TypeError):
         return None
     if not isinstance(pr, dict):
@@ -110,6 +112,9 @@ def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
         "reviews": list((pr.get("reviews") or {}).get("nodes") or []),
         "reviewRequests": list((pr.get("reviewRequests") or {}).get("nodes") or []),
         "statusCheckRollup": list(((rollup.get("contexts") or {}).get("nodes")) or []),
+        "defaultBranchRefName": (
+            (repository.get("defaultBranchRef") or {}).get("name")
+        ),
     }
     files = pulls.changed_files(client, token, repo, number)
     # A truncated file list cannot prove no restricted path is touched; the
