@@ -30,6 +30,7 @@ def candidates(cards: list[dict]) -> list[tuple[dict, str, int]]:
             if (
                 story.get("parent") != epic.get("ref")
                 or story.get("state") != "OPEN"
+                or story.get("prs_complete") is not True
                 or HUMAN_TASK in story.get("labels", ())
                 or rules.READY_LABEL in story.get("labels", ())
                 or repo.casefold() not in names
