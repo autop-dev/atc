@@ -19,6 +19,7 @@ def _family(*, direct="acme/api", story_labels=(), story_state="OPEN", pr=None):
         "number": 1,
         "state": "OPEN",
         "labels": {"epic"},
+        "labels_complete": True,
         "body": f"Direct repositories: {direct}",
         "parent": None,
         "prs": [],
@@ -30,6 +31,7 @@ def _family(*, direct="acme/api", story_labels=(), story_state="OPEN", pr=None):
         "number": 2,
         "state": story_state,
         "labels": set(story_labels),
+        "labels_complete": True,
         "body": "",
         "parent": epic["ref"],
         "prs": [
@@ -153,6 +155,50 @@ def test_incomplete_linked_pr_list_is_retried_before_labelling(monkeypatch):
     plan.assert_not_called()
 
     cards[1]["prs_complete"] = True
+    release_ready.sweep_labels(sweep, cards)
+    detail.assert_called_once_with(sweep.svc.github, sweep.token, "acme/api", 20)
+    assert plan.call_count == 1
+    assert plan.call_args.args[4][0].payload == {"labels": ["release-ready"]}
+
+
+@pytest.mark.parametrize("card_index", [0, 1], ids=["epic", "story"])
+@pytest.mark.parametrize("complete", [False, None, "missing"])
+def test_unknown_labels_are_retried_before_labelling(monkeypatch, card_index, complete):
+    cards = _family()
+    card = cards[card_index]
+    # A human-task label may be beyond the snapshot's first 30 labels.
+    card["labels"].update(f"label-{i}" for i in range(30 - len(card["labels"])))
+    if complete == "missing":
+        del card["labels_complete"]
+    else:
+        card["labels_complete"] = complete
+    detail = Mock(return_value=_detail())
+    plan = Mock(return_value=1)
+    monkeypatch.setattr(release_ready.targetmerge, "detail", detail)
+    monkeypatch.setattr(release_ready.outbox, "plan", plan)
+    sweep = SimpleNamespace(
+        project=SimpleNamespace(workspace_id="ws", id="project"),
+        svc=SimpleNamespace(
+            github=object(),
+            database=lambda: SimpleNamespace(transaction=lambda: nullcontext(None)),
+        ),
+        token="token",
+        reviewer_bot=REVIEWER,
+        notes=[],
+        _repo_id={"acme/api": 1}.get,
+    )
+
+    release_ready.sweep_labels(sweep, cards)
+    detail.assert_not_called()
+    plan.assert_not_called()
+
+    card["labels_complete"] = True
+    card["labels"].add("human-task")
+    release_ready.sweep_labels(sweep, cards)
+    detail.assert_not_called()
+    plan.assert_not_called()
+
+    card["labels"].remove("human-task")
     release_ready.sweep_labels(sweep, cards)
     detail.assert_called_once_with(sweep.svc.github, sweep.token, "acme/api", 20)
     assert plan.call_count == 1

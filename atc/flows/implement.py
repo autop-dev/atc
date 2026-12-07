@@ -584,7 +584,7 @@ def build_job(
         )
     if recover is None:
         try:
-            blockers = issues.blocked_by(svc.github, token, repo, issue_number)
+            blockers = issues.blocked_by(svc.github, relations, repo, issue_number)
         except (GitHubError, ValueError):
             blockers = None
         if not isinstance(blockers, list) or any(

@@ -104,14 +104,32 @@ def test_packet_carries_issue_route_conventions_and_project_config(api, alice):
     assert row["mutating"] is True and row["runtime"] == "claude"
 
 
-def test_ready_blocker_gates_the_job_to_protocol_35(api, alice):
+@pytest.mark.parametrize("blocker_repo", ["acme/app", "acme/control"])
+def test_ready_blocker_gates_the_job_to_protocol_35(
+    api, alice, monkeypatch, blocker_repo
+):
     from atc import protocol
 
     who, project = alice
     _labelled(api, "P1")
+    api.fake.enforce_repository_scope = True
     api.fake.dependencies[("acme/app", 7)] = [
-        {"number": 8, "state": "open", "labels": [{"name": "release-ready"}]}
+        {
+            "number": 8,
+            "state": "open",
+            "labels": [{"name": "release-ready"}],
+            "repository_url": f"https://api.github.com/repos/{blocker_repo}",
+        }
     ]
+    dependencies = api.fake._dependencies
+
+    def visible_dependencies(bearer, path, method, request):
+        # GitHub omits private sibling blockers outside the token's scope.
+        if method == "GET" and api.fake._authorised(bearer, blocker_repo) is None:
+            return httpx.Response(200, json=[])
+        return dependencies(bearer, path, method, request)
+
+    monkeypatch.setattr(api.fake, "_dependencies", visible_dependencies)
 
     _, row = _packet(api, who, project)
 
