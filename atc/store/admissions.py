@@ -18,6 +18,7 @@ def _tenant(row: dict[str, Any]) -> Tenant:
         login=row["login"],
         name=row["name"],
         avatar_url=row["avatar_url"],
+        access_level=row["access_level"],
     )
 
 

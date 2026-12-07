@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from atc.api.deps import PLATFORM_ADMIN_GITHUB_USER_ID
+from atc.api.deps import PROTECTED_ADMIN_GITHUB_USER_ID
 from atc.db import NotFound
 from atc.store import IdentityStore
 from atc.store.project_members import ProjectMemberStore
@@ -22,7 +22,7 @@ ADMIN_LOGIN = "givip"
 def _world(api):
     """The platform admin admits carol; `other` admitted nobody."""
     for login, github_user_id in (
-        (ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID),
+        (ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID),
         ("other", 8),
         ("viewer", 9),
     ):

@@ -16,7 +16,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from atc.db import Database
-from atc.store.records import Tenant, Workspace
+from atc.store.records import PROTECTED_ADMIN_GITHUB_USER_ID, Tenant, Workspace
 
 # Refresh `last_seen_at` at most this often, so a burst of API calls does not
 # turn every read into a write.
@@ -30,6 +30,7 @@ def _tenant(row: dict[str, Any]) -> Tenant:
         login=row["login"],
         name=row["name"],
         avatar_url=row["avatar_url"],
+        access_level=row["access_level"],
     )
 
 
@@ -72,14 +73,23 @@ class IdentityStore:
         with self.db.transaction() as conn:
             row = conn.execute(
                 """
-                INSERT INTO tenants (github_user_id, login, name, avatar_url)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO tenants
+                            (github_user_id, login, name, avatar_url, access_level)
+                VALUES (%s, %s, %s, %s,
+                        CASE WHEN %s = %s THEN 'admin' ELSE 'member' END)
                 ON CONFLICT (github_user_id) DO UPDATE
                 SET login = EXCLUDED.login, name = EXCLUDED.name,
                     avatar_url = EXCLUDED.avatar_url, updated_at = CURRENT_TIMESTAMP
                 RETURNING *
                 """,
-                (github_user_id, login, name, avatar_url),
+                (
+                    github_user_id,
+                    login,
+                    name,
+                    avatar_url,
+                    github_user_id,
+                    PROTECTED_ADMIN_GITHUB_USER_ID,
+                ),
             ).fetchone()
             tenant = _tenant(row)
             conn.execute(
@@ -237,6 +247,7 @@ class IdentityStore:
                 FROM sessions s JOIN tenants t ON t.id = s.tenant_id
                 WHERE s.token_hash = %s AND s.revoked_at IS NULL
                   AND s.expires_at > CURRENT_TIMESTAMP
+                  AND t.access_level <> 'pending'
                 """,
                 (_SEEN_RESOLUTION, token_hash),
             ).fetchone()
