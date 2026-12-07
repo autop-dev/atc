@@ -129,6 +129,36 @@ def test_labelled_story_is_not_a_candidate():
     assert release_ready.candidates(_family(story_labels={"release-ready"})) == []
 
 
+def test_incomplete_linked_pr_list_is_retried_before_labelling(monkeypatch):
+    cards = _family()
+    cards[1]["prs_complete"] = False
+    detail = Mock(return_value=_detail())
+    plan = Mock(return_value=1)
+    monkeypatch.setattr(release_ready.targetmerge, "detail", detail)
+    monkeypatch.setattr(release_ready.outbox, "plan", plan)
+    sweep = SimpleNamespace(
+        project=SimpleNamespace(workspace_id="ws", id="project"),
+        svc=SimpleNamespace(
+            github=object(),
+            database=lambda: SimpleNamespace(transaction=lambda: nullcontext(None)),
+        ),
+        token="token",
+        reviewer_bot=REVIEWER,
+        notes=[],
+        _repo_id={"acme/api": 1}.get,
+    )
+
+    release_ready.sweep_labels(sweep, cards)
+    detail.assert_not_called()
+    plan.assert_not_called()
+
+    cards[1]["prs_complete"] = True
+    release_ready.sweep_labels(sweep, cards)
+    detail.assert_called_once_with(sweep.svc.github, sweep.token, "acme/api", 20)
+    assert plan.call_count == 1
+    assert plan.call_args.args[4][0].payload == {"labels": ["release-ready"]}
+
+
 def test_approved_pr_must_target_a_known_repository_default_branch():
     assert not release_ready.approved(_detail(base="develop"), REVIEWER)
     assert release_ready.approved(
