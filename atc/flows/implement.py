@@ -32,7 +32,8 @@ from typing import Any
 from atc import projectconfig, protocol, routing
 from atc.db import Rejected
 from atc.flows import read_repos, spec_inputs
-from atc.github import queries, repo_auth
+from atc.flows.implementation_hold import _ready
+from atc.github import issues, queries, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.services import Services
 from atc.store import intake
@@ -581,6 +582,20 @@ def build_job(
         packet["min_protocol"] = max(
             int(packet.get("min_protocol") or 0), protocol.EPIC_DIRECT
         )
+    if recover is None:
+        try:
+            blockers = issues.blocked_by(svc.github, token, repo, issue_number)
+        except (GitHubError, ValueError):
+            blockers = None
+        if not isinstance(blockers, list) or any(
+            not isinstance(row, dict)
+            or row.get("state") not in {"open", "closed"}
+            or (row["state"] == "open" and _ready(row) is not False)
+            for row in blockers or ()
+        ):
+            packet["min_protocol"] = max(
+                int(packet.get("min_protocol") or 0), protocol.READY_BLOCKER
+            )
     read_repos.add(packet, svc, project, config, repo, base, token_for_repo)
     return JobRecord(
         id=str(uuid.uuid4()),
