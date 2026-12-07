@@ -8,7 +8,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from atc.db import Database, NotFound
-from atc.store.records import Tenant
+from atc.store.records import PROTECTED_ADMIN_GITHUB_USER_ID, Tenant
 
 
 def _tenant(row: dict[str, Any]) -> Tenant:
@@ -18,6 +18,7 @@ def _tenant(row: dict[str, Any]) -> Tenant:
         login=row["login"],
         name=row["name"],
         avatar_url=row["avatar_url"],
+        access_level=row["access_level"],
     )
 
 
@@ -57,8 +58,10 @@ class AdmissionStore:
 
             row = conn.execute(
                 """
-                INSERT INTO tenants (github_user_id, login, name, avatar_url)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO tenants
+                            (github_user_id, login, name, avatar_url, access_level)
+                VALUES (%s, %s, %s, %s,
+                        CASE WHEN %s = %s THEN 'admin' ELSE 'member' END)
                 ON CONFLICT (github_user_id) DO NOTHING
                 RETURNING *
                 """,
@@ -67,6 +70,8 @@ class AdmissionStore:
                     waiting["login"],
                     waiting["name"],
                     waiting["avatar_url"],
+                    github_user_id,
+                    PROTECTED_ADMIN_GITHUB_USER_ID,
                 ),
             ).fetchone()
             created = row is not None

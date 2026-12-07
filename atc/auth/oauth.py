@@ -12,8 +12,8 @@
   stored, logged, or returned (FR-001).
 * While `ATC_SIGNUP_ALLOWLIST` is set (D99), a GitHub user with no tenant
   whose login is not listed gets no tenant, workspace, or session: they are
-  recorded on the waitlist and sent to `/signin?waitlist=1`. Existing tenants
-  are never locked out by the list.
+  recorded on the waitlist and sent to `/signin?waitlist=1`. Existing approved
+  tenants are never locked out by the list; Pending tenants remain waitlisted.
 * Every failure redirects to the console's sign-in page with a short error
   code, or answers 4xx/5xx with a fixed non-secret message (FR-008).
 """
@@ -127,10 +127,13 @@ def _revoke(svc: Services, token: str) -> None:
 
 
 def _may_register(svc: Services, github_user_id: int, login: str) -> bool:
+    tenant = svc.identity.tenant_by_github_user(github_user_id)
+    if tenant is not None and tenant.access_level == "pending":
+        return False
     allowlist = svc.settings.signup_allowlist
     if allowlist is None or login.lower() in allowlist:
         return True
-    return svc.identity.tenant_by_github_user(github_user_id) is not None
+    return tenant is not None
 
 
 @router.get("/auth/github/callback")

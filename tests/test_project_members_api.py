@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from atc.api.deps import PLATFORM_ADMIN_GITHUB_USER_ID
+from atc.api.deps import PROTECTED_ADMIN_GITHUB_USER_ID
 from atc.store import IdentityStore
 from atc.store.admissions import AdmissionStore
 from atc.store.project_members import ProjectMemberStore
@@ -53,7 +53,7 @@ def _member_audits(api):
 
 def test_members_and_candidates_listing(api):
     for login, github_user_id in (
-        (ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID),
+        (ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID),
         ("other", 8),
         ("viewer", 9),
     ):
@@ -71,7 +71,7 @@ def test_members_and_candidates_listing(api):
     assert WorkspaceAccessStore(api.db).grant_viewer(
         owner.workspace_id,
         viewer.me["tenant"]["id"],
-        owner_github_user_id=PLATFORM_ADMIN_GITHUB_USER_ID,
+        owner_github_user_id=PROTECTED_ADMIN_GITHUB_USER_ID,
         operator="acceptance-test",
         reason="read only",
     )
@@ -119,7 +119,7 @@ def test_members_and_candidates_listing(api):
 
 def test_add_member_created_unchanged_and_refusals(api):
     for login, github_user_id in (
-        (ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID),
+        (ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID),
         ("viewer", 9),
         ("stranger", 10),
     ):
@@ -133,7 +133,7 @@ def test_add_member_created_unchanged_and_refusals(api):
     assert WorkspaceAccessStore(api.db).grant_viewer(
         owner.workspace_id,
         viewer.me["tenant"]["id"],
-        owner_github_user_id=PLATFORM_ADMIN_GITHUB_USER_ID,
+        owner_github_user_id=PROTECTED_ADMIN_GITHUB_USER_ID,
         operator="acceptance-test",
         reason="read only",
     )
@@ -162,7 +162,7 @@ def test_add_member_created_unchanged_and_refusals(api):
         (10, 404, "not found"),
         (9, 409, "remove Viewer access first"),
         (
-            PLATFORM_ADMIN_GITHUB_USER_ID,
+            PROTECTED_ADMIN_GITHUB_USER_ID,
             409,
             "the workspace owner is always a member",
         ),
@@ -176,7 +176,7 @@ def test_add_member_created_unchanged_and_refusals(api):
 
 
 def test_remove_member_idempotent_and_access_ends(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     owner = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     project = _project(api, owner, 700, "acme")
     dave = _admit(api, owner, "dave", 72)
@@ -212,7 +212,7 @@ def test_remove_member_idempotent_and_access_ends(api):
 
 
 def test_members_routes_guards_and_snapshot(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     owner = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     project = _project(api, owner, 700, "acme")
     dave = _admit(api, owner, "dave", 72)

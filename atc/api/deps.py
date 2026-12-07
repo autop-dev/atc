@@ -22,10 +22,11 @@ from atc.db import NotFound
 from atc.services import Services
 from atc.store import WorkspaceStore
 from atc.store.leases import LeaseStore
+from atc.store.records import (
+    PROTECTED_ADMIN_GITHUB_USER_ID as PROTECTED_ADMIN_GITHUB_USER_ID,
+)
 from atc.store.records import Tenant, Workspace, WorkspaceAccess
 from atc.store.workspace_access import WorkspaceAccessStore
-
-PLATFORM_ADMIN_GITHUB_USER_ID = 14872445
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,7 +66,7 @@ def authenticated(request: Request) -> Ctx:
 
 
 def is_platform_admin(tenant: Tenant) -> bool:
-    return tenant.github_user_id == PLATFORM_ADMIN_GITHUB_USER_ID
+    return tenant.access_level == "admin"
 
 
 def platform_admin(ctx: Ctx = Depends(authenticated)) -> Ctx:
