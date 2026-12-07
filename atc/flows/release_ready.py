@@ -55,11 +55,14 @@ def candidates(cards: list[dict]) -> list[tuple[dict, str, int]]:
 
 
 def approved(pr: dict | None, reviewer_bot: str) -> bool:
-    """The reviewer App approved this open PR's current head, fail closed."""
+    """The reviewer App approved this default-branch PR's current head."""
     if (
         not isinstance(pr, dict)
         or str(pr.get("state") or "").upper() != "OPEN"
         or pr.get("isDraft") is not False
+        or not isinstance(pr.get("defaultBranchRefName"), str)
+        or not pr["defaultBranchRefName"]
+        or pr.get("baseRefName") != pr["defaultBranchRefName"]
     ):
         return False
     head = str(pr.get("headRefOid") or "")

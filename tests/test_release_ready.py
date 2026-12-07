@@ -47,7 +47,13 @@ def _family(*, direct="acme/api", story_labels=(), story_state="OPEN", pr=None):
     return [epic, story]
 
 
-def _detail(*, approved_sha=HEAD, change_request=False):
+def _detail(
+    *,
+    approved_sha=HEAD,
+    change_request=False,
+    base="main",
+    default_branch="main",
+):
     reviews = [
         {
             "state": "APPROVED",
@@ -66,6 +72,8 @@ def _detail(*, approved_sha=HEAD, change_request=False):
     return {
         "state": "OPEN",
         "isDraft": False,
+        "baseRefName": base,
+        "defaultBranchRefName": default_branch,
         "headRefOid": HEAD,
         "reviews": reviews,
     }
@@ -119,6 +127,14 @@ def test_old_head_change_request_draft_epic_base_non_direct_or_human_task_is_not
 
 def test_labelled_story_is_not_a_candidate():
     assert release_ready.candidates(_family(story_labels={"release-ready"})) == []
+
+
+def test_approved_pr_must_target_a_known_repository_default_branch():
+    assert not release_ready.approved(_detail(base="develop"), REVIEWER)
+    assert release_ready.approved(
+        _detail(base="develop", default_branch="develop"), REVIEWER
+    )
+    assert not release_ready.approved(_detail(base="", default_branch=""), REVIEWER)
 
 
 @pytest.mark.parametrize("repo", [None, "", "web", "acme/web/extra", 42])

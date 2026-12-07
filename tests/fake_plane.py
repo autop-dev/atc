@@ -850,7 +850,19 @@ class PlaneEndpoints:
                 "reviewRequests": {"nodes": []},
                 "commits": commits,
             }
-        return httpx.Response(200, json={"data": {"repository": {"pullRequest": node}}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "repository": {
+                        "defaultBranchRef": {
+                            "name": self.repo_default_branch.get(repo, "main")
+                        },
+                        "pullRequest": node,
+                    }
+                }
+            },
+        )
 
     def _arm(self, bearer, body: dict[str, Any]) -> httpx.Response:
         inst = self._installation_for(bearer)
