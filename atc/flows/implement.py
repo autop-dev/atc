@@ -588,9 +588,9 @@ def build_job(
         except (GitHubError, ValueError):
             blockers = None
         if not isinstance(blockers, list) or any(
-            isinstance(row, dict)
-            and row.get("state") == "open"
-            and _ready(row) is not False
+            not isinstance(row, dict)
+            or row.get("state") not in {"open", "closed"}
+            or (row["state"] == "open" and _ready(row) is not False)
             for row in blockers or ()
         ):
             packet["min_protocol"] = max(

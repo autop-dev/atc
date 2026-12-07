@@ -128,6 +128,20 @@ def test_job_without_open_blockers_keeps_its_protocol(api, alice):
     assert "min_protocol" not in row["packet"]
 
 
+def test_blocker_without_state_gates_the_job_to_protocol_35(api, alice):
+    from atc import protocol
+
+    who, project = alice
+    _labelled(api, "P1")
+    api.fake.dependencies[("acme/app", 7)] = [
+        {"number": 8, "labels": [{"name": "release-ready"}]}
+    ]
+
+    _, row = _packet(api, who, project)
+
+    assert row["packet"]["min_protocol"] == protocol.READY_BLOCKER == 35
+
+
 @pytest.mark.parametrize("failure", ["github", "json", "non-list"])
 def test_unreadable_blockers_gate_the_job_to_protocol_35(
     api, alice, monkeypatch, failure
