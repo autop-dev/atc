@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from atc.flows import release_ready
@@ -31,6 +35,7 @@ def _family(*, direct="acme/api", story_labels=(), story_state="OPEN", pr=None):
         "prs": [
             pr
             or {
+                "repo": "acme/api",
                 "number": 20,
                 "state": "OPEN",
                 "is_draft": False,
@@ -68,7 +73,7 @@ def _detail(*, approved_sha=HEAD, change_request=False):
 
 def test_approved_direct_story_is_a_candidate_and_approved():
     cards = _family()
-    assert release_ready.candidates(cards) == [(cards[1], 20)]
+    assert release_ready.candidates(cards) == [(cards[1], "acme/api", 20)]
     assert release_ready.approved(_detail(), REVIEWER)
 
 
@@ -86,7 +91,13 @@ def test_approved_direct_story_is_a_candidate_and_approved():
 def test_old_head_change_request_draft_epic_base_non_direct_or_human_task_is_not_labelled(
     case, candidate, approval
 ):
-    pr = {"number": 20, "state": "OPEN", "is_draft": False, "base": "main"}
+    pr = {
+        "repo": "acme/api",
+        "number": 20,
+        "state": "OPEN",
+        "is_draft": False,
+        "base": "main",
+    }
     cards = _family(pr=pr)
     detail = _detail()
     if case == "old-head":
@@ -108,6 +119,57 @@ def test_old_head_change_request_draft_epic_base_non_direct_or_human_task_is_not
 
 def test_labelled_story_is_not_a_candidate():
     assert release_ready.candidates(_family(story_labels={"release-ready"})) == []
+
+
+@pytest.mark.parametrize("repo", [None, "", "web", "acme/web/extra", 42])
+def test_missing_or_invalid_linked_pr_repository_is_not_a_candidate(repo):
+    cards = _family()
+    cards[1]["prs"][0]["repo"] = repo
+    assert release_ready.candidates(cards) == []
+
+
+@pytest.mark.parametrize("linked_approved", [False, True])
+def test_sweep_uses_linked_pr_approval_despite_number_collision(
+    monkeypatch, linked_approved
+):
+    cards = _family()
+    cards[1]["prs"][0]["repo"] = "acme/web"
+    details = {
+        ("acme/api", 20): _detail(),
+        ("acme/web", 20): _detail(change_request=not linked_approved),
+    }
+    detail = Mock(side_effect=lambda _gh, _token, repo, n: details[(repo, n)])
+    plan = Mock(return_value=1)
+    monkeypatch.setattr(release_ready.targetmerge, "detail", detail)
+    monkeypatch.setattr(release_ready.outbox, "plan", plan)
+    sweep = SimpleNamespace(
+        project=SimpleNamespace(workspace_id="ws", id="project"),
+        svc=SimpleNamespace(
+            github=object(),
+            database=lambda: SimpleNamespace(transaction=lambda: nullcontext(None)),
+        ),
+        token="token",
+        reviewer_bot=REVIEWER,
+        notes=[],
+        _repo_id={"acme/api": 1, "acme/web": 2}.get,
+    )
+
+    release_ready.sweep_labels(sweep, cards)
+
+    detail.assert_called_once_with(sweep.svc.github, sweep.token, "acme/web", 20)
+    assert plan.call_count == int(linked_approved)
+    if linked_approved:
+        action = plan.call_args.args[4][0]
+        assert (action.repo_id, action.number) == (1, 2)
+        assert action.payload == {"labels": ["release-ready"]}
+
+    # Even an approved linked PR must belong to the story's project.
+    detail.reset_mock()
+    plan.reset_mock()
+    sweep._repo_id = {"acme/api": 1}.get
+    release_ready.sweep_labels(sweep, cards)
+    detail.assert_not_called()
+    plan.assert_not_called()
 
 
 def test_story_without_open_pr_is_stale_only_with_a_complete_pr_list():

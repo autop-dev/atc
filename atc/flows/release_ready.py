@@ -9,7 +9,7 @@ from atc.store import actions as outbox
 HUMAN_TASK = "human-task"
 
 
-def candidates(cards: list[dict]) -> list[tuple[dict, int]]:
+def candidates(cards: list[dict]) -> list[tuple[dict, str, int]]:
     """Unlabelled direct stories with one eligible open linked PR."""
     out = []
     for epic in cards:
@@ -45,7 +45,12 @@ def candidates(cards: list[dict]) -> list[tuple[dict, int]]:
                 or type(pr.get("number")) is not int
             ):
                 continue
-            out.append((story, pr["number"]))
+            pr_repo = pr.get("repo")
+            if not isinstance(pr_repo, str) or not rules.valid_ref(
+                f"{pr_repo}#{pr['number']}"
+            ):
+                continue
+            out.append((story, pr_repo, pr["number"]))
     return out
 
 
@@ -82,12 +87,12 @@ def stale(cards: list[dict]) -> list[dict]:
 def sweep_labels(sweep, cards: list[dict]) -> None:
     """Read eligible PR details and durably plan label changes."""
     ws, pid = sweep.project.workspace_id, sweep.project.id
-    for story, number in candidates(cards):
+    for story, pr_repo, number in candidates(cards):
         repo = story["repo"]
         repo_id = sweep._repo_id(repo)
-        if repo_id is None:
+        if repo_id is None or sweep._repo_id(pr_repo) is None:
             continue
-        pr = targetmerge.detail(sweep.svc.github, sweep.token, repo, number)
+        pr = targetmerge.detail(sweep.svc.github, sweep.token, pr_repo, number)
         if pr is None:
             sweep.notes.append(f"{story['ref']}: release-ready check unreadable")
             continue
@@ -108,6 +113,7 @@ def sweep_labels(sweep, cards: list[dict]) -> None:
                 pid,
                 f"release-ready:{repo_id}#{story['number']}",
                 [action],
+                rearm=("done",),
             )
         if planned:
             sweep.notes.append(f"{story['ref']}: release-ready")

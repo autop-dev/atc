@@ -197,6 +197,56 @@ def test_sweep_skips_label_when_detail_unreadable(api, monkeypatch):
     assert "acme/app#2: release-ready check unreadable" in report["notes"]
 
 
+@pytest.mark.parametrize("still_approved", [True, False])
+def test_sweep_reapplies_removed_label_only_while_approved(api, still_approved):
+    world = _release_ready_family(api)
+    run_sweep(world)
+    assert len(_ready_label_writes(api.fake)) == 1
+    with api.db.transaction() as conn:
+        original = conn.execute(
+            "SELECT id, state FROM plane_actions WHERE dedup_key LIKE 'release-ready:%'"
+        ).fetchone()
+    assert original["state"] == "done"
+
+    story = api.fake.issues[("acme/app", 2)]
+    story["labels"] = [x for x in story["labels"] if x["name"] != "release-ready"]
+    if not still_approved:
+        api.fake.reviews[("acme/app", 20)][0]["state"] = "CHANGES_REQUESTED"
+
+    run_sweep(world)
+    assert ("release-ready" in {x["name"] for x in story["labels"]}) is still_approved
+    assert len(_ready_label_writes(api.fake)) == 1 + int(still_approved)
+    with api.db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT id, state FROM plane_actions WHERE dedup_key LIKE 'release-ready:%'"
+        ).fetchall()
+    assert rows == [original]  # reuse the completed action for the unchanged head
+
+    run_sweep(world)
+    assert len(_ready_label_writes(api.fake)) == 1 + int(still_approved)
+
+
+def test_sweep_cross_repository_pr_number_collision(
+    api, two_repository_release_ready_epic
+):
+    world = two_repository_release_ready_epic
+    fake = api.fake
+    unrelated = fake.pulls[("acme/api", 20)]
+    unrelated["closes"] = []
+    unrelated["head"]["ref"] = "feat/unrelated"
+    linked = fake.add_pull("acme/web", 20, sha=SHA, ref="feat/cross-repo", labels=())
+    linked["closes"] = ["acme/api#2"]
+
+    run_sweep(world)
+    story = fake.issues[("acme/api", 2)]
+    assert "release-ready" not in {x["name"] for x in story["labels"]}
+    assert fake.card("acme", 1, "acme/web", 3)["status"] == "Blocked"
+
+    fake.reviews[("acme/web", 20)] = copy.deepcopy(fake.reviews[("acme/api", 20)])
+    run_sweep(world)
+    assert "release-ready" in {x["name"] for x in story["labels"]}
+
+
 def test_sweep_picks_sibling_of_release_ready_blocker(
     api, monkeypatch, two_repository_release_ready_epic
 ):
