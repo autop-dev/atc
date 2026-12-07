@@ -136,13 +136,8 @@ def direct_repos(items: list[dict], e: int) -> list[str]:
         grouped.setdefault(str(items[i]["repo"]).casefold(), []).append(i)
     return [
         str(items[members[0]]["repo"])
-        for repo, members in grouped.items()
+        for members in grouped.values()
         if len(members) == 1
-        and all(
-            str(items[j]["repo"]).casefold() == repo
-            or members[0] not in _blockers(items[j])
-            for j in children
-        )
     ]
 
 

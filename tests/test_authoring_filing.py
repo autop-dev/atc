@@ -404,8 +404,10 @@ def _filing_plan(proposal: dict):
     return authoring_filing.plan_filing(session, {}, set())
 
 
-def test_a_single_unblocking_story_repo_is_filed_direct():
-    actions = _filing_plan(_direct_plan())
+def test_single_story_blocking_a_multi_story_repository_is_direct():
+    proposal = _direct_plan()
+    proposal["items"][1]["blocked_by"] = [3]
+    actions = _filing_plan(proposal)
     branches = [a.payload["repo"] for a in actions if a.kind == "authoring_branch"]
     assert branches == ["acme/api"]
     bodies = {
@@ -422,16 +424,23 @@ def test_a_single_unblocking_story_repo_is_filed_direct():
     assert all("Integration branch:" in bodies[i] for i in (1, 2))
 
 
-def test_a_single_story_that_blocks_a_sibling_stays_integration():
+def test_blocking_single_story_repositories_are_all_direct():
     proposal = _direct_plan()
-    proposal["items"][1]["blocked_by"] = [3]
+    proposal["items"].pop(2)
+    proposal["items"][2]["index"] = 2
+    proposal["items"][2]["blocked_by"] = [1]
     actions = _filing_plan(proposal)
     branches = [a.payload["repo"] for a in actions if a.kind == "authoring_branch"]
-    assert branches == ["acme/api", "acme/docs"]
+    assert branches == []
     epic = next(a.payload for a in actions if a.dedup.endswith(":0:issue"))
-    docs = next(a.payload for a in actions if a.dedup.endswith(":3:issue"))
-    assert "Direct repositories:" not in epic["body"]
-    assert "Integration branch: epic/042-issue-authoring-chat" in docs["body"]
+    assert "Direct repositories: acme/api, acme/docs" in epic["body"]
+    stories = [
+        a.payload["body"]
+        for a in actions
+        if a.kind == "authoring_issue" and a.payload["index"] in (1, 2)
+    ]
+    assert len(stories) == 2
+    assert all("Integration branch:" not in body for body in stories)
 
 
 def test_an_all_direct_plan_creates_no_branch():
