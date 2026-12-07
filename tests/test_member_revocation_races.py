@@ -15,9 +15,12 @@ from atc.store import IdentityStore
 from atc.store.admissions import AdmissionStore
 from atc.store.platform_members import PlatformMemberStore
 from atc.store.project_members import ProjectMemberStore
+from atc.store.project_runners import ProjectRunnerStore
+from atc.store.runners import RunnerStore
 from tests.conftest import requires_db
 from tests.test_access_levels import _callback
 from tests.test_admin_members import MEMBERS, _admin, _owned_project, _pending, _user
+from tests.test_project_runners import _runner
 
 pytestmark = requires_db
 
@@ -161,6 +164,106 @@ def test_grant_and_revoke_serialize_tenant_before_project(
     assert members.members(project.id) == []
     AdmissionStore(api.db).admit(801, admin_tenant_id=actor_id)
     assert members.members(project.id) == []
+
+
+@pytest.mark.parametrize("revocation", ["project", "platform"])
+def test_attachment_first_then_revocation_completes_and_detaches(
+    api, monkeypatch, revocation
+):
+    admin, target, project = _world(api)
+    actor_id = admin.me["tenant"]["id"]
+    target_id = target.me["tenant"]["id"]
+    members = ProjectMemberStore(api.db, admin.workspace_id)
+    assert members.grant(project.id, target_id, actor_tenant_id=actor_id)
+    source = _runner(api.db, target.workspace_id, "member-runner", registered=False)
+    runners = ProjectRunnerStore(api.db, admin.workspace_id)
+    transaction = api.db.transaction
+    local = threading.local()
+    locked, revoke_started, release = (threading.Event() for _ in range(3))
+    pids = {}
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            if (
+                getattr(local, "role", None) == "attach"
+                and "FROM projects" in query
+                and "FOR UPDATE" in query
+                and not locked.is_set()
+            ):
+                locked.set()
+                assert release.wait(10), "attachment was not released"
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            role = getattr(local, "role", None)
+            if role:
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+                pids[role] = conn.info.backend_pid
+                if role == "revoke":
+                    revoke_started.set()
+            yield PausedConnection(conn)
+
+    def attach():
+        local.role = "attach"
+        return runners.attach(
+            project.id, target.workspace_id, source.id, actor_tenant_id=target_id
+        )
+
+    def revoke():
+        local.role = "revoke"
+        if revocation == "platform":
+            return PlatformMemberStore(api.db).revoke(
+                target_id, actor_tenant_id=actor_id
+            )
+        return members.revoke(project.id, target_id, actor_tenant_id=actor_id)
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        attachment = pool.submit(attach)
+        try:
+            assert locked.wait(5), "attachment did not lock the project"
+            revocation_result = pool.submit(revoke)
+            assert revoke_started.wait(5)
+            deadline = time.monotonic() + 5
+            while True:
+                with transaction() as conn:
+                    blockers = conn.execute(
+                        "SELECT pg_blocking_pids(%s) AS pids", (pids["revoke"],)
+                    ).fetchone()["pids"]
+                if pids["attach"] in blockers:
+                    break
+                assert time.monotonic() < deadline, "revocation did not wait"
+                time.sleep(0.01)
+        finally:
+            release.set()
+        attached = attachment.result(timeout=10)
+        assert attached.created
+        assert revocation_result.result(timeout=10)
+
+    assert members.members(project.id) == []
+    with pytest.raises(NotFound):
+        RunnerStore(api.db, admin.workspace_id).runner(attached.shadow_id)
+    assert RunnerStore(api.db, target.workspace_id).runner(source.id)
+    expected_level = "pending" if revocation == "platform" else "member"
+    assert IdentityStore(api.db).tenant(target_id).access_level == expected_level
+    with transaction() as conn:
+        assert conn.execute("SELECT 1 FROM project_runners").fetchone() is None
+        audits = conn.execute(
+            "SELECT action FROM audit_log "
+            "WHERE action IN ('project.runner.attached', 'project.runner.detached', "
+            "'project.member.revoked') ORDER BY id"
+        ).fetchall()
+    assert [row["action"] for row in audits] == [
+        "project.runner.attached",
+        "project.runner.detached",
+        "project.member.revoked",
+    ]
 
 
 def test_sign_in_past_registration_check_preserves_revocation(api, monkeypatch):

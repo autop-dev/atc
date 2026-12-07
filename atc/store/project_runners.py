@@ -62,6 +62,14 @@ class ProjectRunnerStore:
         ):
             raise NotFound("project or runner does not exist")
         with self.db.transaction() as conn:
+            # Take attached_by's foreign-key lock before the project lock,
+            # matching membership/platform revocation's tenant-first order.
+            actor = conn.execute(
+                "SELECT 1 FROM tenants WHERE id = %s FOR KEY SHARE",
+                (actor_tenant_id,),
+            ).fetchone()
+            if actor is None:
+                raise NotFound("project or runner does not exist")
             project = conn.execute(
                 "SELECT 1 FROM projects WHERE workspace_id = %s AND id = %s FOR UPDATE",
                 (self.workspace_id, project_id),
