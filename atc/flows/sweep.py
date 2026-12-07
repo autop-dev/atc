@@ -636,14 +636,7 @@ class Sweep:
     @staticmethod
     def _epic_base_explanation(refusal: str) -> str:
         """The exact routing refusal and the action that can resolve it."""
-        if refusal == (
-            "epic-base: direct story blocks a sibling in another repository"
-        ):
-            fix = (
-                "Remove the cross-repository blocker and hold the sibling without "
-                "`autop`, or make the epic an integration epic with `Release order:`."
-            )
-        elif refusal == "epic-base: direct repository has more than one story":
+        if refusal == "epic-base: direct repository has more than one story":
             fix = (
                 "Combine that repository's direct work into one story, or make the "
                 "repository an integration repository."

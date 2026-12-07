@@ -189,7 +189,7 @@ def resolve(
 ):
     from atc.flows import boardrules as rules
     from atc.flows import epic as epic_flow
-    from atc.github import issues, reads
+    from atc.github import reads
 
     repo_token = token(repo) if callable(token) else token
     parent = root_parent(
@@ -235,37 +235,6 @@ def resolve(
                 "epic-direct-second-story",
                 "epic-base: direct repository has more than one story",
             )
-        own_ref = f"{repo}#{int(number)}".casefold()
-        for sibling, sibling_ref in zip(subs, sub_refs, strict=True):
-            sibling_repo = sibling_ref.rpartition("#")[0]
-            if sibling_repo.casefold() == repo.casefold() or _human_task(sibling):
-                continue
-            if sibling_repo.casefold() not in allowed:
-                raise Rejected("epic-base: sibling repository outside project")
-            blocker_refs = {
-                ref.casefold()
-                for ref in epic_flow.parse_blockers(
-                    str(sibling.get("body") or ""), sibling_repo
-                )
-            }
-            try:
-                native = issues.blocked_by(
-                    client,
-                    token(sibling_repo) if callable(token) else token,
-                    sibling_repo,
-                    int(sibling["number"]),
-                )
-            except (GitHubError, KeyError, TypeError, ValueError) as exc:
-                raise Rejected("epic-base: sibling blockers unreadable") from exc
-            if not isinstance(native, list):
-                raise Rejected("epic-base: sibling blockers unreadable")
-            native_refs = [_issue_ref(blocker).casefold() for blocker in native]
-            if not all(native_refs):
-                raise Rejected("epic-base: sibling blockers unreadable")
-            if own_ref in blocker_refs or own_ref in native_refs:
-                raise Rejected(
-                    "epic-base: direct story blocks a sibling in another repository"
-                )
         if base is not None:
             raise Rejected("epic-base: requested base disagrees with parent")
         if mirror:

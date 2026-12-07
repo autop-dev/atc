@@ -82,6 +82,14 @@ def run_sweep(world):
     return report
 
 
+def test_removed_refusal_text_gets_the_generic_explanation():
+    refusal = "epic-base: direct story blocks a sibling in another repository"
+    explanation = sweeps.Sweep._epic_base_explanation(refusal)
+    assert refusal in explanation
+    assert "Correct the epic relationship" in explanation
+    assert "Remove the cross-repository blocker" not in explanation
+
+
 @pytest.fixture
 def world(api):
     return World(api, SCHEDULED)
