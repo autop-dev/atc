@@ -50,13 +50,12 @@ class AdmissionStore:
         """Consume one waitlist row and record its admission atomically."""
         with self.db.transaction() as conn:
             waiting = conn.execute(
-                "SELECT * FROM waitlist WHERE github_user_id = %s FOR UPDATE",
+                "SELECT * FROM waitlist WHERE github_user_id = %s",
                 (github_user_id,),
             ).fetchone()
             if waiting is None:
                 raise NotFound("waitlist entry does not exist")
 
-            restored = waiting["revoked_tenant_id"] is not None
             row = conn.execute(
                 """
                 INSERT INTO tenants
@@ -76,6 +75,19 @@ class AdmissionStore:
                 ),
             ).fetchone()
             created = row is not None
+            # Match sign-in and revocation: tenant first, then waitlist. The
+            # first read only supplies registration details; recheck under lock.
+            row = conn.execute(
+                "SELECT * FROM tenants WHERE github_user_id = %s FOR UPDATE",
+                (github_user_id,),
+            ).fetchone()
+            waiting = conn.execute(
+                "SELECT 1 FROM waitlist WHERE github_user_id = %s FOR UPDATE",
+                (github_user_id,),
+            ).fetchone()
+            if waiting is None:
+                raise NotFound("waitlist entry does not exist")
+            restored = row["access_level"] == "pending"
             if restored:
                 row = conn.execute(
                     """
@@ -85,14 +97,7 @@ class AdmissionStore:
                        AND access_level = 'pending'
                  RETURNING *
                     """,
-                    (waiting["revoked_tenant_id"], github_user_id),
-                ).fetchone()
-                if row is None:
-                    raise NotFound("waitlist entry does not exist")
-            elif row is None:
-                row = conn.execute(
-                    "SELECT * FROM tenants WHERE github_user_id = %s",
-                    (github_user_id,),
+                    (row["id"], github_user_id),
                 ).fetchone()
             tenant = _tenant(row)
 

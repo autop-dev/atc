@@ -104,10 +104,11 @@ class IdentityStore:
                 "SELECT * FROM workspaces WHERE tenant_id = %s AND is_default",
                 (tenant.id,),
             ).fetchone()
-            # Registered now, so no longer waiting (D99).
-            conn.execute(
-                "DELETE FROM waitlist WHERE github_user_id = %s", (github_user_id,)
-            )
+            # Revocation may have won after the callback's registration check.
+            if tenant.access_level != "pending":
+                conn.execute(
+                    "DELETE FROM waitlist WHERE github_user_id = %s", (github_user_id,)
+                )
         return tenant, _workspace(ws)
 
     def tenant(self, tenant_id: str) -> Tenant | None:

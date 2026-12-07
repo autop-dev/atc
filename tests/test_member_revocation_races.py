@@ -1,0 +1,246 @@
+"""Spec 097 FR-006/FR-008: requests crossing platform revocation."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import contextlib
+import threading
+import time
+
+import pytest
+
+from atc.auth import oauth
+from atc.db import NotFound
+from atc.store import IdentityStore
+from atc.store.admissions import AdmissionStore
+from atc.store.platform_members import PlatformMemberStore
+from atc.store.project_members import ProjectMemberStore
+from tests.conftest import requires_db
+from tests.test_access_levels import _callback
+from tests.test_admin_members import MEMBERS, _admin, _owned_project, _pending, _user
+
+pytestmark = requires_db
+
+
+def _world(api):
+    admin = _admin(api)
+    target = _user(api, "target", 801)
+    _pending(api, 801, "target")
+    assert admin.post(f"{MEMBERS}/pending/801/approve").status_code == 200
+    project = _owned_project(api, admin, 810)
+    return admin, target, project
+
+
+@pytest.mark.parametrize(
+    "invalidate", ["revoke", "remove-admission", "change-admitter"]
+)
+def test_legacy_grant_rechecks_stale_candidates(api, monkeypatch, invalidate):
+    admin, target, project = _world(api)
+    actor_id = admin.me["tenant"]["id"]
+    target_id = target.me["tenant"]["id"]
+    candidates = ProjectMemberStore.candidates
+
+    def stale_candidates(store, owner_id, project_id):
+        rows = candidates(store, owner_id, project_id)
+        assert [row["tenant_id"] for row in rows] == [target_id]
+        if invalidate == "revoke":
+            PlatformMemberStore(api.db).revoke(target_id, actor_tenant_id=actor_id)
+        elif invalidate == "remove-admission":
+            api.db.execute(
+                "DELETE FROM waitlist_admissions WHERE tenant_id = %s", (target_id,)
+            )
+        else:
+            api.db.execute(
+                "UPDATE waitlist_admissions SET admitted_by = %s WHERE tenant_id = %s",
+                (target_id, target_id),
+            )
+        return rows
+
+    monkeypatch.setattr(ProjectMemberStore, "candidates", stale_candidates)
+    path = f"/api/v1/workspaces/{admin.workspace_id}/projects/{project.id}/members"
+    assert admin.post(path, json={"github_user_id": 801}).status_code == 404
+    if invalidate == "revoke":
+        assert admin.post(f"{MEMBERS}/pending/801/approve").status_code == 200
+    assert ProjectMemberStore(api.db, admin.workspace_id).members(project.id) == []
+    with api.db.transaction() as conn:
+        assert (
+            conn.execute(
+                "SELECT 1 FROM audit_log WHERE action = 'project.member.granted'"
+            ).fetchone()
+            is None
+        )
+
+
+@pytest.mark.parametrize("selector", ["id", "login"])
+@pytest.mark.parametrize("first", ["grant", "revoke"])
+def test_grant_and_revoke_serialize_tenant_before_project(
+    api, monkeypatch, selector, first
+):
+    admin, target, project = _world(api)
+    actor_id = admin.me["tenant"]["id"]
+    target_id = target.me["tenant"]["id"]
+    members = ProjectMemberStore(api.db, admin.workspace_id)
+    # Give revoke a project lock to take, including when it wins the race.
+    assert members.grant(project.id, target_id, actor_tenant_id=actor_id)
+    transaction = api.db.transaction
+    local = threading.local()
+    locked, second_started, release = (threading.Event() for _ in range(3))
+    pids = {}
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            if (
+                getattr(local, "role", None) == "first"
+                and "FROM tenants" in query
+                and "FOR UPDATE" in query
+                and not locked.is_set()
+            ):
+                locked.set()
+                assert release.wait(10), "first transaction was not released"
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            role = getattr(local, "role", None)
+            if role:
+                pids[role] = conn.info.backend_pid
+                if role == "second":
+                    second_started.set()
+            yield PausedConnection(conn)
+
+    def run(role, operation):
+        local.role = role
+        if operation == "revoke":
+            return PlatformMemberStore(api.db).revoke(
+                target_id, actor_tenant_id=actor_id
+            )
+        try:
+            if selector == "login":
+                return members.grant_login(
+                    project.id, "target", actor_tenant_id=actor_id
+                )[1]
+            return members.grant(
+                project.id,
+                target_id,
+                actor_tenant_id=actor_id,
+                require_admission=True,
+            )
+        except NotFound:
+            return "not-found"
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first_result = pool.submit(run, "first", first)
+        try:
+            assert locked.wait(5), "first operation did not lock the tenant"
+            second_result = pool.submit(
+                run, "second", "revoke" if first == "grant" else "grant"
+            )
+            assert second_started.wait(5)
+            deadline = time.monotonic() + 5
+            while True:
+                with transaction() as conn:
+                    blockers = conn.execute(
+                        "SELECT pg_blocking_pids(%s) AS pids", (pids["second"],)
+                    ).fetchone()["pids"]
+                if pids["first"] in blockers:
+                    break
+                assert time.monotonic() < deadline, "second operation did not wait"
+                time.sleep(0.01)
+        finally:
+            release.set()
+        results = (first_result.result(timeout=10), second_result.result(timeout=10))
+
+    assert results == ((False, True) if first == "grant" else (True, "not-found"))
+    assert IdentityStore(api.db).tenant(target_id).access_level == "pending"
+    assert members.members(project.id) == []
+    AdmissionStore(api.db).admit(801, admin_tenant_id=actor_id)
+    assert members.members(project.id) == []
+
+
+def test_sign_in_past_registration_check_preserves_revocation(api, monkeypatch):
+    admin, target, _ = _world(api)
+    target_id = target.me["tenant"]["id"]
+    identity = IdentityStore(api.db)
+    may_register = oauth._may_register
+
+    def revoke_after_check(svc, github_user_id, login):
+        allowed = may_register(svc, github_user_id, login)
+        assert allowed
+        PlatformMemberStore(api.db).revoke(
+            target_id, actor_tenant_id=admin.me["tenant"]["id"]
+        )
+        return allowed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(oauth, "_may_register", revoke_after_check)
+        client, response = _callback(api, "target")
+    assert response.headers["location"].endswith("/signin?waitlist=1&login=target")
+    assert client.get("/api/v1/me").status_code == 401
+    with api.db.transaction() as conn:
+        waiting = conn.execute(
+            "SELECT revoked_tenant_id, attempts FROM waitlist WHERE github_user_id = 801"
+        ).fetchone()
+        assert str(waiting["revoked_tenant_id"]) == target_id
+        assert waiting["attempts"] == 2
+        assert (
+            conn.execute(
+                "SELECT 1 FROM sessions WHERE tenant_id = %s AND revoked_at IS NULL",
+                (target_id,),
+            ).fetchone()
+            is None
+        )
+    _, refused = _callback(api, "target")
+    assert refused.headers["location"].endswith("/signin?waitlist=1&login=target")
+    assert identity.tenant(target_id).access_level == "pending"
+    assert admin.post(f"{MEMBERS}/pending/801/approve").status_code == 200
+    assert identity.tenant(target_id).access_level == "member"
+    assert identity.workspaces(target_id)[0].id == target.workspace_id
+
+
+def test_approval_restores_pending_tenant_without_revocation_marker(api):
+    admin, target, _ = _world(api)
+    target_id = target.me["tenant"]["id"]
+    assert admin.post(f"{MEMBERS}/{target_id}/revoke").status_code == 200
+    # Reproduce the markerless entry left by a sign-in on an older deployment.
+    api.db.execute("DELETE FROM waitlist WHERE github_user_id = 801")
+    _, response = _callback(api, "target")
+    assert response.headers["location"].endswith("/signin?waitlist=1&login=target")
+    with api.db.transaction() as conn:
+        assert (
+            conn.execute(
+                "SELECT revoked_tenant_id FROM waitlist WHERE github_user_id = 801"
+            ).fetchone()["revoked_tenant_id"]
+            is None
+        )
+    assert admin.post(f"{MEMBERS}/pending/801/approve").status_code == 200
+    assert IdentityStore(api.db).tenant(target_id).access_level == "member"
+    assert IdentityStore(api.db).workspaces(target_id)[0].id == target.workspace_id
+    with api.db.transaction() as conn:
+        assert (
+            conn.execute("SELECT 1 FROM waitlist WHERE github_user_id = 801").fetchone()
+            is None
+        )
+        assert (
+            str(
+                conn.execute(
+                    "SELECT admitted_by FROM waitlist_admissions WHERE tenant_id = %s",
+                    (target_id,),
+                ).fetchone()["admitted_by"]
+            )
+            == admin.me["tenant"]["id"]
+        )
+        audits = conn.execute(
+            "SELECT detail FROM audit_log WHERE action = 'waitlist.admitted' "
+            "AND tenant_id = %s ORDER BY id",
+            (target_id,),
+        ).fetchall()
+    assert len(audits) == 1
+    assert audits[0]["detail"]["restored"] is True
+    assert audits[0]["detail"]["from"] == "pending"
+    assert audits[0]["detail"]["to"] == "member"

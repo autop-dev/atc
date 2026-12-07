@@ -177,7 +177,15 @@ def callback(
         del user_token
 
     try:
-        if not _may_register(svc, int(user["id"]), user["login"]):
+        may_register = _may_register(svc, int(user["id"]), user["login"])
+        if may_register:
+            tenant, workspace = svc.identity.upsert_tenant(
+                github_user_id=int(user["id"]),
+                login=user["login"],
+                name=user.get("name"),
+                avatar_url=user.get("avatar_url"),
+            )
+        if not may_register or tenant.access_level == "pending":
             svc.identity.waitlist(
                 github_user_id=int(user["id"]),
                 login=user["login"],
@@ -192,12 +200,6 @@ def callback(
             response = _to_console(svc, f"/signin?{query}")
             _delete_oauth_cookie(response, svc)
             return response
-        tenant, workspace = svc.identity.upsert_tenant(
-            github_user_id=int(user["id"]),
-            login=user["login"],
-            name=user.get("name"),
-            avatar_url=user.get("avatar_url"),
-        )
         # Memberships identify owned organisations before any App is installed.
         # Only public account ids survive on the session; membership roles are
         # checked again through the ATC App when the organisation is linked.
