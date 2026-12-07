@@ -17,7 +17,7 @@ import pytest
 
 from atc import scheduler
 from atc.api import runner_v1
-from atc.flows import epic_findings, reconcile
+from atc.flows import epic_findings, reconcile, release_ready
 from atc.flows import sweep as sweeps
 from atc.github import queries
 from atc.github.client import GitHubError, GitHubUnavailable
@@ -71,6 +71,122 @@ def run_sweep(world):
 @pytest.fixture
 def world(api):
     return World(api, SCHEDULED)
+
+
+def _release_ready_family(
+    api, *, labelled=False, with_pull=True, sibling_status: str | None = None
+):
+    world = World(api, SCHEDULED)
+    fake = api.fake
+    epic = issue(1, "epic", body="Direct repositories: acme/app")
+    epic["repository_url"] = "https://api.github.test/repos/acme/control"
+    labels = ("P1", "release-ready") if labelled else ("P1",)
+    story = issue(2, *labels)
+    fake.issues[("acme/control", 1)] = epic
+    fake.issues[("acme/app", 2)] = story
+    fake.parents[("acme/app", 2)] = epic
+    fake.subs[("acme/control", 1)] = [{"number": 2, "state": "open"}]
+    fake.add_card("acme", 1, "acme/control", 1, status="Todo")
+    fake.add_card("acme", 1, "acme/app", 2, status="Ready for Review")
+    if sibling_status is not None:
+        sibling = issue(3, "P1", body="Blocked-by: #2")
+        fake.issues[("acme/app", 3)] = sibling
+        fake.add_card("acme", 1, "acme/app", 3, status=sibling_status)
+    if with_pull:
+        pull = fake.add_pull("acme/app", 20, sha=SHA, ref="feat/issue-2", labels=())
+        pull["closes"] = [2]
+        fake.reviews[("acme/app", 20)] = [
+            {
+                "state": "APPROVED",
+                "user": {"login": "autop-reviewer[bot]"},
+                "commit_id": SHA,
+            }
+        ]
+    return world
+
+
+def _ready_label_writes(fake):
+    return [
+        write
+        for write in fake.writes
+        if write["what"] == "labels"
+        and write["repo"] == "acme/app"
+        and write["number"] == 2
+        and "release-ready" in write["body"].get("labels", [])
+    ]
+
+
+def test_sweep_labels_approved_direct_story_once(api, monkeypatch):
+    world = _release_ready_family(api)
+    calls = []
+    detail = release_ready.targetmerge.detail
+
+    def counted(*args, **kwargs):
+        calls.append((args[2], args[3]))
+        return detail(*args, **kwargs)
+
+    monkeypatch.setattr(release_ready.targetmerge, "detail", counted)
+    report = run_sweep(world)
+    assert calls == [("acme/app", 20)]
+    assert (
+        _ready_label_writes(api.fake) and "acme/app#2: release-ready" in report["notes"]
+    )
+    assert {x["name"] for x in api.fake.issues[("acme/app", 2)]["labels"]} >= {
+        "release-ready"
+    }
+
+    run_sweep(world)
+    assert calls == [("acme/app", 20)]  # labelled stories cost no detail read
+    assert len(_ready_label_writes(api.fake)) == 1
+
+
+def test_sweep_skips_label_when_detail_unreadable(api, monkeypatch):
+    world = _release_ready_family(api)
+    monkeypatch.setattr(release_ready.targetmerge, "detail", lambda *_a, **_k: None)
+    report = run_sweep(world)
+    assert _ready_label_writes(api.fake) == []
+    assert "acme/app#2: release-ready check unreadable" in report["notes"]
+
+
+@pytest.mark.parametrize("sibling_status", ["Todo", "Blocked"])
+def test_sweep_picks_sibling_of_release_ready_blocker(api, sibling_status):
+    world = _release_ready_family(api, labelled=True, sibling_status=sibling_status)
+    report = run_sweep(world)
+    assert ("acme/app#3" in report["unblocked"]) is (sibling_status == "Blocked")
+    assert api.fake.card("acme", 1, "acme/app", 3)["status"] == "In Progress"
+    assert [j["target"] for j in jobs(api, "implement")] == ["acme/app#3"]
+
+
+def test_sweep_clears_label_without_open_pr(api):
+    world = _release_ready_family(api, labelled=True, with_pull=False)
+    run_sweep(world)
+    writes = [
+        write
+        for write in api.fake.writes
+        if write["what"] == "unlabel"
+        and write["repo"] == "acme/app"
+        and write["number"] == 2
+    ]
+    assert len(writes) == 1 and writes[0]["body"] == {"label": "release-ready"}
+    assert "release-ready" not in {
+        x["name"] for x in api.fake.issues[("acme/app", 2)]["labels"]
+    }
+
+
+def test_deploy_gate_counts_ready_blocker_of_epic_as_open(api):
+    world = _release_ready_family(api, labelled=True)
+    epic = api.fake.issues[("acme/control", 1)]
+    epic["body"] += "\nBlocked-by: acme/app#9"
+    api.fake.issues[("acme/app", 9)] = issue(9, "release-ready")
+    run_sweep(world)
+    statuses = [
+        status
+        for status in api.fake.statuses[("acme/app", SHA)]
+        if status["context"] == "Autop / deploy-blockers"
+    ]
+    assert len(statuses) == 1
+    assert statuses[0]["state"] == "pending"
+    assert "acme/app#9" in statuses[0]["description"]
 
 
 def test_the_top_priority_todo_card_is_claimed_and_implemented(world, api):
