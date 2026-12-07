@@ -32,6 +32,20 @@ SCHEDULED = {
     "agents": {"flows": {"pr_review": {"runtime": "claude"}}},
     "scheduler": {"poll_minutes": 15, "max_agents": 1},
 }
+API_REPO = {
+    "id": 8811,
+    "full_name": "acme/api",
+    "private": True,
+    "node_id": "R_api",
+    "default_branch": "main",
+}
+WEB_REPO = {
+    "id": 8812,
+    "full_name": "acme/web",
+    "private": True,
+    "node_id": "R_web",
+    "default_branch": "main",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -116,6 +130,41 @@ def _ready_label_writes(fake):
     ]
 
 
+@pytest.fixture
+def two_repository_release_ready_epic(api):
+    world = World(api, SCHEDULED, extra_repos=(API_REPO, WEB_REPO))
+    fake = api.fake
+    epic = issue(
+        1,
+        "epic",
+        body="Direct repositories: acme/api, acme/web",
+    )
+    epic["repository_url"] = "https://api.github.test/repos/acme/control"
+    blocker = issue(2, "P1")
+    blocker["repository_url"] = "https://api.github.test/repos/acme/api"
+    sibling = issue(3, "P1", body="Blocked-by: acme/api#2")
+    sibling["repository_url"] = "https://api.github.test/repos/acme/web"
+    fake.issues[("acme/control", 1)] = epic
+    fake.issues[("acme/api", 2)] = blocker
+    fake.issues[("acme/web", 3)] = sibling
+    fake.parents[("acme/api", 2)] = epic
+    fake.parents[("acme/web", 3)] = epic
+    fake.subs[("acme/control", 1)] = [blocker, sibling]
+    fake.add_card("acme", 1, "acme/control", 1, status="Todo")
+    fake.add_card("acme", 1, "acme/api", 2, status="Ready for Review")
+    fake.add_card("acme", 1, "acme/web", 3, status="Todo")
+    pull = fake.add_pull("acme/api", 20, sha=SHA, ref="feat/issue-2", labels=())
+    pull["closes"] = [2]
+    fake.reviews[("acme/api", 20)] = [
+        {
+            "state": "APPROVED",
+            "user": {"login": "autop-reviewer[bot]"},
+            "commit_id": SHA,
+        }
+    ]
+    return world
+
+
 def test_sweep_labels_approved_direct_story_once(api, monkeypatch):
     world = _release_ready_family(api)
     calls = []
@@ -148,13 +197,30 @@ def test_sweep_skips_label_when_detail_unreadable(api, monkeypatch):
     assert "acme/app#2: release-ready check unreadable" in report["notes"]
 
 
-@pytest.mark.parametrize("sibling_status", ["Todo", "Blocked"])
-def test_sweep_picks_sibling_of_release_ready_blocker(api, sibling_status):
-    world = _release_ready_family(api, labelled=True, sibling_status=sibling_status)
-    report = run_sweep(world)
-    assert ("acme/app#3" in report["unblocked"]) is (sibling_status == "Blocked")
-    assert api.fake.card("acme", 1, "acme/app", 3)["status"] == "In Progress"
-    assert [j["target"] for j in jobs(api, "implement")] == ["acme/app#3"]
+def test_sweep_picks_sibling_of_release_ready_blocker(
+    api, monkeypatch, two_repository_release_ready_epic
+):
+    world = two_repository_release_ready_epic
+    dispatched = []
+
+    def record_dispatch(_sweep, picks):
+        dispatched.append(picks)
+
+    monkeypatch.setattr(sweeps.Sweep, "_dispatch_picks", record_dispatch)
+
+    first = run_sweep(world)
+    assert dispatched == [[]]
+    assert "acme/web#3" not in first["unblocked"]
+    assert api.fake.card("acme", 1, "acme/web", 3)["status"] == "Blocked"
+    assert {x["name"] for x in api.fake.issues[("acme/api", 2)]["labels"]} >= {
+        "release-ready"
+    }
+
+    second = run_sweep(world)
+    assert "acme/web#3" in second["unblocked"]
+    assert [pick[1:5] for pick in dispatched[1]] == [
+        ("acme/web", 3, "P1", "acme/control#1")
+    ]
 
 
 def test_sweep_clears_label_without_open_pr(api):
