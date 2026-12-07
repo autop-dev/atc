@@ -29,6 +29,7 @@ from atc.flows import review_context as rc
 
 PRIORITIES = ("P0", "P1", "P2", "P3")
 QUESTION_LABEL = "blocked-on-question"
+READY_LABEL = "release-ready"
 HOLD_LABELS = ("needs-human",)
 EPIC_LABEL = "epic"
 AUTOP_LABEL = "autop"
@@ -343,14 +344,23 @@ def blocker_refs(cards: list[dict], native: dict) -> set[str]:
     return out
 
 
-def open_blockers(cards: list[dict], *, native: dict, states: dict) -> dict:
+def open_blockers(
+    cards: list[dict],
+    *,
+    native: dict,
+    states: dict,
+    ready: set[str] | frozenset[str] = frozenset(),
+) -> dict:
     """Missing state counts as open: a failed read delays, never launches."""
     out = {}
     for c in cards:
         if c["status"] not in DEPENDENCY_STATUSES:
             continue
+        story = EPIC_LABEL not in c["labels"] and not c.get("subs_total", 0)
         opened = tuple(
-            r for r in card_blocker_refs(c, native) if states.get(r, "OPEN") == "OPEN"
+            r
+            for r in card_blocker_refs(c, native)
+            if states.get(r, "OPEN") == "OPEN" and (not story or r not in ready)
         )
         if opened:
             out[c["ref"]] = opened
@@ -402,6 +412,7 @@ def rule_unblock(
     released: set[str] | frozenset[str] = frozenset(),
     unread: set[str] | frozenset[str] = frozenset(),
     held: set[str] | frozenset[str] = frozenset(),
+    ready: set[str] | frozenset[str] = frozenset(),
 ) -> list[tuple]:
     """`released`: blocker-less cards whose structured blockers a person
     removed — the card waited on them, so it goes back to Todo instead of
@@ -437,7 +448,8 @@ def rule_unblock(
                     )
                 )
             continue
-        if all(states.get(r, "OPEN") != "OPEN" for r in refs):
+        story = EPIC_LABEL not in c["labels"] and not c.get("subs_total", 0)
+        if all(states.get(r, "OPEN") != "OPEN" or (story and r in ready) for r in refs):
             out.append(("set_status", c["card_id"], "Todo"))
             out.append(("unblocked", c["ref"]))
     return out

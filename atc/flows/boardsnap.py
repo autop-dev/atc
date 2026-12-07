@@ -230,12 +230,14 @@ def ref_states(client: GitHubClient, token: str, refs: set[str]) -> dict[str, st
 
 def ref_details(
     client: GitHubClient, token: str, refs: set[str]
-) -> tuple[dict[str, str], set[str]]:
-    """Blocker states, and which blockers are issues labelled `human-task`
-    (spec 300 / D94: only those let a final epic PR open early). A ref whose
-    read failed has neither: open, and not known to be a human task."""
+) -> tuple[dict[str, str], set[str], set[str]]:
+    """Blocker states and refs carrying the human-task or release-ready label.
+
+    A failed ref has neither label fact: it stays open and blocks.
+    """
     states: dict[str, str] = {}
     human_tasks: set[str] = set()
+    ready: set[str] = set()
     valid = sorted(r for r in refs if rules.valid_ref(r))
     for start in range(0, len(valid), DETAILS_CHUNK):
         chunk = valid[start : start + DETAILS_CHUNK]
@@ -270,7 +272,12 @@ def ref_details(
                 isinstance(x, dict) and x.get("name") == "human-task" for x in labels
             ):
                 human_tasks.add(ref)
-    return states, human_tasks
+            if node.get("state") == "OPEN" and any(
+                isinstance(x, dict) and x.get("name") == rules.READY_LABEL
+                for x in labels
+            ):
+                ready.add(ref)
+    return states, human_tasks, ready
 
 
 def fetch(
