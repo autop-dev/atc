@@ -84,7 +84,9 @@ PROTOCOL_MIN = 16
 # 33 — agent packets may carry read_repos and need it (control spec 079).
 # 34 — run outcomes may carry guard refusals in autop_blockers (spec 086);
 #      register may carry tools_ready / tool_checks / tool_versions (spec 087).
-PROTOCOL_MAX = 34
+# 35 — a runner's implementation hold accepts an open blocker labelled
+#      release-ready (control spec 098).
+PROTOCOL_MAX = 35
 
 # The lowest negotiated version at which a runner understands each
 # wire-visible feature. A job that needs one says so in its packet
@@ -156,6 +158,8 @@ READ_REPOS = 33
 RUNNER_TOOLS = 34
 # Below it a runner never reports gate-time Autop guard refusals.
 AUTOP_BLOCKERS = 34
+# Below it a runner's implementation hold rejects a release-ready blocker.
+READY_BLOCKER = 35
 PLANE_TAG = f"atc/{__version__}"
 
 

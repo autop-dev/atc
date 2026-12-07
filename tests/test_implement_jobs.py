@@ -104,6 +104,54 @@ def test_packet_carries_issue_route_conventions_and_project_config(api, alice):
     assert row["mutating"] is True and row["runtime"] == "claude"
 
 
+def test_ready_blocker_gates_the_job_to_protocol_35(api, alice):
+    from atc import protocol
+
+    who, project = alice
+    _labelled(api, "P1")
+    api.fake.dependencies[("acme/app", 7)] = [
+        {"number": 8, "state": "open", "labels": [{"name": "release-ready"}]}
+    ]
+
+    _, row = _packet(api, who, project)
+
+    assert row["packet"]["min_protocol"] == protocol.READY_BLOCKER == 35
+
+
+def test_job_without_open_blockers_keeps_its_protocol(api, alice):
+    who, project = alice
+    _labelled(api, "P1")
+    api.fake.dependencies[("acme/app", 7)] = [{"number": 8, "state": "closed"}]
+
+    _, row = _packet(api, who, project)
+
+    assert "min_protocol" not in row["packet"]
+
+
+@pytest.mark.parametrize("failure", ["github", "json", "non-list"])
+def test_unreadable_blockers_gate_the_job_to_protocol_35(
+    api, alice, monkeypatch, failure
+):
+    from atc import protocol
+    from atc.github import issues
+    from atc.github.client import GitHubError
+
+    who, project = alice
+    _labelled(api, "P1")
+
+    def unreadable(*_args, **_kwargs):
+        if failure == "github":
+            raise GitHubError(503, "native blockers")
+        if failure == "json":
+            raise ValueError("native blockers")
+        return {"not": "a list"}
+
+    monkeypatch.setattr(issues, "blocked_by", unreadable)
+    _, row = _packet(api, who, project)
+
+    assert row["packet"]["min_protocol"] == protocol.READY_BLOCKER == 35
+
+
 def test_a_pinned_spec_is_read_from_the_control_repo_at_the_pinned_sha(api, alice):
     who, project = alice
     api.fake.issues[("acme/app", 7)] = {"number": 7, "body": f"Story\n\n{SPEC_LINE}\n"}
