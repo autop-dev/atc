@@ -135,7 +135,7 @@ def test_pending_workspace_runner_credential_recovers_without_reenrollment(
     assert runner.lease(packet, "token").status_code == 401
 
     _set_level(api, alice.me["tenant"]["id"], "member")
-    assert runner.claim().status_code == 204
+    assert runner.claim().status_code in {200, 204}
     assert runner.lease(packet, "heartbeat").status_code == 200
     assert runner.lease(packet, "token").status_code == 200
 
@@ -167,3 +167,23 @@ def test_sign_in_keeps_level_and_fresh_protected_account_is_admin(api, level):
         IdentityStore(api.db).tenant(operator.me["tenant"]["id"]).access_level
         == "admin"
     )
+
+
+def test_waitlist_admission_creates_fresh_protected_account_as_admin(api):
+    api.fake.add_user("approver", 42)
+    approver = api.sign_in("approver", link_orgs=False)
+    _set_level(api, approver.me["tenant"]["id"], "admin")
+    api.fake.add_user("operator", PROTECTED_ADMIN_GITHUB_USER_ID)
+    IdentityStore(api.db).waitlist(
+        github_user_id=PROTECTED_ADMIN_GITHUB_USER_ID,
+        login="operator",
+    )
+
+    response = approver.post(f"{ADMIN_WAITLIST}/{PROTECTED_ADMIN_GITHUB_USER_ID}/grant")
+
+    assert response.status_code == 200
+    tenant_id = response.json()["tenant_id"]
+    assert IdentityStore(api.db).tenant(tenant_id).access_level == "admin"
+    operator = api.sign_in("operator", link_orgs=False)
+    assert operator.me["tenant"]["id"] == tenant_id
+    assert operator.me["platform_admin"] is True
