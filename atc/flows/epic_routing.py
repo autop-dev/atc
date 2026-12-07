@@ -235,6 +235,12 @@ def resolve(
                 "epic-direct-second-story",
                 "epic-base: direct repository has more than one story",
             )
+        for sibling, sibling_ref in zip(subs, sub_refs, strict=True):
+            sibling_repo = sibling_ref.rpartition("#")[0]
+            if sibling_repo.casefold() == repo.casefold() or _human_task(sibling):
+                continue
+            if sibling_repo.casefold() not in allowed:
+                raise Rejected("epic-base: sibling repository outside project")
         if base is not None:
             raise Rejected("epic-base: requested base disagrees with parent")
         if mirror:

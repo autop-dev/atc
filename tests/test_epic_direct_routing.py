@@ -194,6 +194,22 @@ def test_direct_story_that_blocks_a_sibling_routes_to_the_default_branch(
     assert packet["epic"] == "acme/control#1"
 
 
+def test_direct_story_with_an_out_of_project_sibling_is_refused(family, monkeypatch):
+    sibling = family[0].api.fake.subs[("acme/control", 1)][1]
+    sibling["repository_url"] = "https://api.github.com/repos/other/api"
+    github = family[0].api.app.state.services.github
+    request = github.request
+
+    def no_sibling_blocker_read(method, path, **kwargs):
+        if path.endswith("/dependencies/blocked_by"):
+            raise AssertionError("routing read a sibling's blockers")
+        return request(method, path, **kwargs)
+
+    monkeypatch.setattr(github, "request", no_sibling_blocker_read)
+    with pytest.raises(Rejected, match="sibling repository outside project"):
+        _build(family)
+
+
 def _context(family):
     world = family[0]
     return types.SimpleNamespace(
