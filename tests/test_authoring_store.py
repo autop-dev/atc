@@ -19,6 +19,7 @@ from atc.db.migrate import load_migrations, migrate
 from atc.store import actions as outbox
 from atc.store import authoring
 from atc.store.authoring import MESSAGE_MAX, AuthoringStore
+from atc.store.project_members import ProjectMemberStore
 from tests import factories as f
 from tests.conftest import TEST_DATABASE_URL, requires_db
 
@@ -341,6 +342,37 @@ def test_a_refused_transition_changes_and_audits_nothing(db, ws):
             write()
     with db.transaction() as conn, pytest.raises(TypeError, match="state"):
         store.transition(conn, session.id, ("closed",), "open", state="open")
+
+
+@pytest.mark.parametrize("grant", ["project", "sibling", "revoked", "none"])
+def test_confirmer_must_be_an_owner_or_current_member_of_the_project(db, ws, grant):
+    store, project, account, _ = ws
+    member, _ = f.tenant(db, "bob", 43)
+    members = ProjectMemberStore(db, store.workspace_id)
+    if grant != "none":
+        target = _sibling_project(db, project) if grant == "sibling" else project.id
+        members.grant(target, member.id, actor_tenant_id=account)
+        if grant == "revoked":
+            members.revoke(target, member.id, actor_tenant_id=account)
+    session = store.create(project.id, account)
+    before = _audit(db, store.workspace_id)
+
+    if grant == "project":
+        with db.transaction() as conn:
+            moved = store.transition(
+                conn, session.id, ("open",), "closed", confirmed_by=member.id
+            )
+        assert moved.confirmed_by == member.id
+        assert store.get(session.id).confirmed_by == member.id
+        assert _audit(db, store.workspace_id)[-1][0] == "authoring.closed"
+    else:
+        with pytest.raises(NotFound), db.transaction() as conn:
+            store.transition(
+                conn, session.id, ("open",), "closed", confirmed_by=member.id
+            )
+        unchanged = store.get(session.id)
+        assert unchanged.state == "open" and unchanged.confirmed_by is None
+        assert _audit(db, store.workspace_id) == before
 
 
 def test_a_rolled_back_transition_leaves_no_audit_row(db, ws):

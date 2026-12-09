@@ -578,7 +578,7 @@ class AuthoringStore:
                 raise Rejected(f"{name} contains a NUL character")
         for name, table in _REFS.items():
             if name in values:
-                scope = row["project_id"] if table == "jobs" else None
+                scope = row["project_id"] if table in ("jobs", "tenants") else None
                 self._exists(conn, table, values[name], scope)
         for name in _JSON_FIELDS:
             if name in values:
