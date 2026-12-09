@@ -30,6 +30,7 @@ from atc.api.deps import Scope, authenticated, workspace_scope
 from atc.db import Conflict, NotFound, Rejected
 from atc.flows import (
     authoring,
+    authoring_assignees,
     authoring_filing,
     authoring_models,
     outcomes,
@@ -167,6 +168,8 @@ def _session(
     logins: dict[str, str] | None = None,
     pinned: dict[str, str] | None = None,
     merge_row: dict | None = None,
+    cfg: projectconfig.ProjectConfig | None = None,
+    requester_login: str | None = None,
 ) -> dict[str, Any]:
     """The contract's `Session`: the summary, messages, live turn, pin, spec
     (with its GitHub URL from the control repository and sha), proposal and
@@ -198,11 +201,27 @@ def _session(
             ),
         }
     elif session.proposal:
+        cfg = cfg or projectconfig.ProjectConfig()
+        who = logins.get(str(session.created_by)) if session.created_by else None
+        if who is None and session.confirmed_by:
+            who = logins.get(str(session.confirmed_by))
+        if who is None:
+            who = requester_login
         items = []
         for index, item in enumerate(session.proposal.get("items") or []):
             issue = (entries.get(str(index)) or {}).get("issue")
             url = _issue_url(web, issue) if issue else None
-            items.append({**item, "url": url} if isinstance(item, dict) else item)
+            items.append(
+                {
+                    **item,
+                    "url": url,
+                    "assignees": authoring_assignees.for_item(
+                        item, cfg.issue_assignees, who
+                    ),
+                }
+                if isinstance(item, dict)
+                else item
+            )
         proposal = {
             "items": items,
             "discarded": bool(session.proposal.get("discarded")),
@@ -342,6 +361,8 @@ def _read(scope: Scope, project: Project, session_id: str) -> dict[str, Any]:
         logins=logins,
         pinned=pinned,
         merge_row=merge_row,
+        cfg=projectconfig.for_project(project),
+        requester_login=scope.ctx.tenant.login,
     )
 
 

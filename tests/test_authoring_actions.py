@@ -152,7 +152,10 @@ def test_a_confirmed_proposal_is_filed_in_order_once(chat):
     done = store.get(sid)
     assert done.state == "filed"
     assert done.filing["items"] == {
-        str(i): {"issue": f"{i_['repo']}#{_issue(fake, sid, i)['number']}"}
+        str(i): {
+            "issue": f"{i_['repo']}#{_issue(fake, sid, i)['number']}",
+            "assignees": ["alice"],
+        }
         for i, i_ in enumerate(_proposal()["items"])
     }
     assert done.filing["merge"]["outcome"] == "merged"
@@ -167,6 +170,148 @@ def test_a_confirmed_proposal_is_filed_in_order_once(chat):
     before = len(w.writes())
     w.run_actions()
     assert len(w.writes()) == before
+
+
+@requires_db
+def test_issue_assigns_after_create_and_records_dropped_logins(chat):
+    w, _, store, _, _ = chat
+    proposal = copy.deepcopy(_proposal())
+    proposal["items"][0]["assignees"] = ["alice", "zed"]
+    w.api.fake.unassignable_logins.add("zed")
+    session = _confirm(chat, proposal)
+    w.run_actions()
+    writes = w.writes()
+    create = next(
+        i for i, write in enumerate(writes) if write["what"] == "create_issue"
+    )
+    assign = next(i for i, write in enumerate(writes) if write["what"] == "assignees")
+    assert create < assign
+    item = store.get(session.id).filing["items"]["0"]
+    assert item["assignees"] == ["alice"]
+    assert item["not_assigned"] == ["zed"]
+    row = _row(w, f"authoring:{session.id}:0:issue")
+    assert row["state"] == "done" and row["result"]["assigned"] == ["alice"]
+
+
+@requires_db
+def test_assign_error_keeps_issue_and_card_and_completes(chat, monkeypatch):
+    w, _, store, _, _ = chat
+    session = _confirm(chat)
+
+    def refused(*_args, **_kwargs):
+        raise GitHubError(503, "POST /repos/{repo}/issues/{number}/assignees")
+
+    monkeypatch.setattr(issues, "add_assignees", refused)
+    w.run_actions()
+    item = store.get(session.id).filing["items"]["0"]
+    number = _issue(w.api.fake, session.id, 0)["number"]
+    assert item["issue"] == f"acme/app#{number}"
+    assert item["assignees"] == [] and "503" in item["assign_error"]
+    assert w.api.fake.card("acme", 1, "acme/app", number)["status"] == "Todo"
+    assert _row(w, f"authoring:{session.id}:0:issue")["state"] == "done"
+
+
+@requires_db
+def test_non_json_assignment_response_keeps_issue_and_card_and_completes(chat):
+    w, _, store, _, _ = chat
+    w.api.fake.issue_assignee_non_json = True
+    session = _confirm(chat)
+    w.run_actions()
+    item = store.get(session.id).filing["items"]["0"]
+    number = _issue(w.api.fake, session.id, 0)["number"]
+    assert item["issue"] == f"acme/app#{number}"
+    assert item["assignees"] == [] and "invalid JSON" in item["assign_error"]
+    assert w.api.fake.card("acme", 1, "acme/app", number)["status"] == "Todo"
+    assert _row(w, f"authoring:{session.id}:0:issue")["state"] == "done"
+
+
+@requires_db
+def test_recorded_assignment_is_not_repeated_on_retry(chat):
+    w, _, store, _, _ = chat
+    w.api.fake.fail_board_writes.add("add")
+    session = _confirm(chat)
+    w.run_actions()
+    first = w.writes("assignees")
+    row = _row(w, f"authoring:{session.id}:0:issue")
+    assert len(first) == 1 and row["result"]["assigned"] == ["alice"]
+    repo, number = first[0]["repo"], first[0]["number"]
+    w.api.fake.fail_board_writes.clear()
+    _due(w)
+    w.run_actions()
+    # The other proposal items now file for the first time; only this
+    # issue's recorded assignment must remain unchanged across the retry.
+    assignments = w.writes("assignees")
+    assert [
+        write
+        for write in assignments
+        if (write["repo"], write["number"]) == (repo, number)
+    ] == first
+    assert len(assignments) == len(_proposal()["items"])
+    assert len({(write["repo"], write["number"]) for write in assignments}) == len(
+        assignments
+    )
+    assert _row(w, f"authoring:{session.id}:0:issue")["state"] == "done"
+    assert store.get(session.id).state == "filed"
+    assert store.get(session.id).filing["items"]["0"]["assignees"] == ["alice"]
+
+
+@requires_db
+@pytest.mark.parametrize("payload_form", ["empty", "absent"])
+def test_no_assignee_request_for_empty_or_absent_list(chat, payload_form):
+    w, _, store, _, _ = chat
+    proposal = copy.deepcopy(_proposal())
+    for item in proposal["items"]:
+        item["assignees"] = []
+    session = _confirm(chat, proposal)
+    if payload_form == "absent":
+        with w.api.db.transaction() as conn:
+            conn.execute(
+                "UPDATE plane_actions SET payload = payload - 'assignees' "
+                "WHERE group_key = %s AND kind = 'authoring_issue'",
+                (f"authoring:{session.id}",),
+            )
+    w.run_actions()
+    assert not w.writes("assignees")
+    assert store.get(session.id).state == "filed"
+
+
+@requires_db
+def test_file_issue_makes_no_assignee_request(chat):
+    w, _, _, project, _ = chat
+    with w.api.db.transaction() as conn:
+        store_actions.plan(
+            conn,
+            w.workspace_id,
+            project.id,
+            "test:file-issue",
+            [
+                store_actions.Planned(
+                    "file_issue",
+                    "test:file-issue",
+                    repo_id=project.repo_ids[0],
+                    payload={
+                        "title": "Plane-made issue",
+                        "body": "Filed by the plane.",
+                        "labels": ["autop", "P2"],
+                        "board_status": "Todo",
+                        "board_priority": "P2",
+                    },
+                )
+            ],
+        )
+    w.run_actions()
+    assert len(w.writes("create_issue")) == 1
+    assert not w.writes("assignees")
+
+
+@requires_db
+def test_link_step_keeps_the_items_assignment_record(chat):
+    w, _, store, _, _ = chat
+    session = _confirm(chat)
+    w.run_actions()
+    item = store.get(session.id).filing["items"]["1"]
+    assert item["issue"].startswith("acme/app#")
+    assert item["assignees"] == ["alice"]
 
 
 @requires_db
@@ -186,7 +331,10 @@ def test_a_create_whose_answer_was_lost_is_found_by_its_marker(chat, state, labe
     w.run_actions()
     kept = store.get(sid)
     assert kept.state == "filing"
-    assert kept.filing["items"]["2"] == {"issue": "acme/control#77"}
+    assert kept.filing["items"]["2"] == {
+        "issue": "acme/control#77",
+        "assignees": ["alice"],
+    }
     assert "403" in kept.filing["items"]["1"]["error"]
     assert "Story 2" not in [x["body"]["title"] for x in w.writes("create_issue")]
     del fake.issue_create_errors["Story 1"]
@@ -365,7 +513,10 @@ def test_a_failed_board_write_retries_with_the_saved_issue(chat, fail):
     ) == 1
     done = store.get(session.id)
     assert done.state == "filed"
-    assert done.filing["items"]["0"] == {"issue": f"acme/app#{number}"}
+    assert done.filing["items"]["0"] == {
+        "issue": f"acme/app#{number}",
+        "assignees": ["alice"],
+    }
 
 
 @requires_db
@@ -466,7 +617,10 @@ def test_a_child_of_another_parent_is_not_linked(chat):
     w.run_actions()
     done = store.get(sid)
     assert done.state == "filed"
-    assert done.filing["items"]["2"] == {"issue": "acme/control#77"}
+    assert done.filing["items"]["2"] == {
+        "issue": "acme/control#77",
+        "assignees": ["alice"],
+    }
 
 
 @requires_db
@@ -694,7 +848,7 @@ def test_an_issue_answer_without_number_or_node_id_records_the_error(
     w.run_actions()
     done = store.get(sid)
     assert done.state == "filed"
-    assert set(done.filing["items"][index]) == {"issue"}
+    assert set(done.filing["items"][index]) == {"issue", "assignees"}
     titles = [x["body"]["title"] for x in w.writes("create_issue")]
     assert len(titles) == len(set(titles))  # every issue created at most once
     assert ("Story 2" in titles) == (answer == "created")  # listed: found, kept
@@ -733,7 +887,10 @@ def test_a_listed_issue_without_body_or_creator_creates_nothing(
     w.run_actions()
     done = store.get(sid)
     assert done.state == "filed"
-    assert done.filing["items"]["2"] == {"issue": "acme/control#77"}
+    assert done.filing["items"]["2"] == {
+        "issue": "acme/control#77",
+        "assignees": ["alice"],
+    }
     assert "Story 2" not in [x["body"]["title"] for x in w.writes("create_issue")]
 
 

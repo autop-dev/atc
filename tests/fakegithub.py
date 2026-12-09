@@ -130,6 +130,11 @@ class FakeGitHub(
         self.issues: dict[tuple[str, int], dict[str, Any]] = {}
         # Issue title → the status its creation answers (nothing created).
         self.issue_create_errors: dict[str, int] = {}
+        # Best-effort assignee writes: named logins can be dropped, and one
+        # issue can refuse the request without affecting its create or card.
+        self.unassignable_logins: set[str] = set()
+        self.issue_assignee_errors: dict[tuple[str, int], int] = {}
+        self.issue_assignee_non_json = False
         # (repo, ref, path) → text, or raw bytes served as they are.
         self.files: dict[tuple[str, str, str], str | bytes] = {}
         # (repo, ref, path) → the status a contents read of it answers.
@@ -1265,6 +1270,25 @@ class FakeGitHub(
                     if name not in have
                 ]
             response = httpx.Response(200, json=[])
+        elif parts[4] == "issues" and what == "assignees":
+            issue = self.issues.get((repo, number))
+            if issue is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            error = self.issue_assignee_errors.get((repo, number))
+            if error is not None:
+                return httpx.Response(error, json={"message": "assign failed"})
+            accepted = [
+                login
+                for login in body.get("assignees", [])
+                if str(login).casefold()
+                not in {value.casefold() for value in self.unassignable_logins}
+            ]
+            issue["assignees"] = [{"login": login} for login in accepted]
+            response = (
+                httpx.Response(201, text="not json")
+                if self.issue_assignee_non_json
+                else httpx.Response(201, json=issue)
+            )
         elif parts[4] == "pulls" and what == "requested_reviewers":
             response = httpx.Response(201, json={})
         else:

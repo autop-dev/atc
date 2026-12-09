@@ -36,6 +36,37 @@ FEEDBACK_HUMANS = ("write", "any", "none")
 FEEDBACK_DEFAULTS = {"humans": "write", "bots": {}, "max_rounds_per_head": 2}
 FEEDBACK_MAX_ROUNDS = 10
 _BOT_LOGIN = re.compile(r"^[A-Za-z0-9-]+\[bot\]$")
+FILER = "filer"
+USER_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+
+
+def issue_assignees(scope: str, raw: Any, problems: list[str]) -> tuple[str, ...]:
+    """The users assigned to a console-filed issue; ``filer`` is resolved
+    against the session only when the proposal is read or confirmed."""
+    if raw == FILER:
+        return (FILER,)
+    if isinstance(raw, list) and len(raw) <= 10:
+        normalized = [x.removeprefix("@") if isinstance(x, str) else None for x in raw]
+        if all(x is not None and USER_LOGIN.fullmatch(x) for x in normalized):
+            return tuple(normalized)  # type: ignore[arg-type]
+    problems.append(
+        f'{scope} issue_assignees must be "filer" or a list of at most 10 '
+        'GitHub user logins or "filer"; using "filer"'
+    )
+    return (FILER,)
+
+
+def resolve_assignees(setting: tuple[str, ...], filer: str | None) -> list[str]:
+    """Substitute the filer, deduplicate case-insensitively, and cap at ten."""
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for configured in setting:
+        login = filer if configured.casefold() == FILER else configured
+        folded = login.casefold() if login else ""
+        if login and folded not in seen:
+            resolved.append(login)
+            seen.add(folded)
+    return resolved[:10]
 
 
 def review_skip_files(scope: str, review: Any, problems: list[str]) -> tuple:
