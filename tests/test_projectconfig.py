@@ -47,6 +47,12 @@ def test_issue_assignees_absent_means_filer():
     assert problems == []
 
 
+def test_issue_assignees_null_reports_one_problem_and_falls_back():
+    config, problems = projectconfig.parse({"issue_assignees": None})
+    assert config.issue_assignees == ("filer",)
+    assert len(problems) == 1 and "issue_assignees" in problems[0]
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -64,7 +70,15 @@ def test_issue_assignees_accepted_forms(raw, expected):
 
 @pytest.mark.parametrize(
     "raw",
-    [42, "bob", ["acme/team"], ["bad login!"], [f"user-{i}" for i in range(11)]],
+    [
+        42,
+        "bob",
+        ["acme/team"],
+        ["bad login!"],
+        ["bob-"],
+        ["bob--smith"],
+        [f"user-{i}" for i in range(11)],
+    ],
 )
 def test_issue_assignees_malformed_reports_one_problem_and_falls_back(raw):
     config, problems = projectconfig.parse({"issue_assignees": raw})

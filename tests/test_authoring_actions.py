@@ -212,6 +212,20 @@ def test_assign_error_keeps_issue_and_card_and_completes(chat, monkeypatch):
 
 
 @requires_db
+def test_non_json_assignment_response_keeps_issue_and_card_and_completes(chat):
+    w, _, store, _, _ = chat
+    w.api.fake.issue_assignee_non_json = True
+    session = _confirm(chat)
+    w.run_actions()
+    item = store.get(session.id).filing["items"]["0"]
+    number = _issue(w.api.fake, session.id, 0)["number"]
+    assert item["issue"] == f"acme/app#{number}"
+    assert item["assignees"] == [] and "invalid JSON" in item["assign_error"]
+    assert w.api.fake.card("acme", 1, "acme/app", number)["status"] == "Todo"
+    assert _row(w, f"authoring:{session.id}:0:issue")["state"] == "done"
+
+
+@requires_db
 def test_recorded_assignment_is_not_repeated_on_retry(chat):
     w, _, store, _, _ = chat
     w.api.fake.fail_board_writes.add("add")

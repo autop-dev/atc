@@ -313,7 +313,7 @@ def parse(
         limits=policy.limits(scope, raw.get("limits", {}), problems),
         question_mentions=keyed("question_mentions"),
         issue_assignees=policy.issue_assignees(
-            scope, raw.get("issue_assignees"), problems
+            scope, raw.get("issue_assignees", policy.FILER), problems
         ),
         obligatory_reviewers=policy.reviewer_lists(
             scope, "obligatory_reviewers", keyed("obligatory_reviewers"), problems

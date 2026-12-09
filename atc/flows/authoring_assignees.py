@@ -28,4 +28,10 @@ def for_item(
     if not isinstance(raw, list) or not all(isinstance(login, str) for login in raw):
         return []
     override = tuple(login.removeprefix("@") for login in raw)
-    return policy.resolve_assignees(override, None)
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for login in override:
+        if login.casefold() not in seen:
+            resolved.append(login)
+            seen.add(login.casefold())
+    return resolved[:10]

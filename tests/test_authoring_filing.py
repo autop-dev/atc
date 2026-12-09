@@ -616,9 +616,28 @@ def test_item_assignees_override_the_setting(chat):
 
 
 @requires_db
+@pytest.mark.parametrize("login", ["filer", "@filer"])
+def test_item_assignee_named_filer_is_a_literal_login(chat, login):
+    w, svc, store, project, account = chat
+    proposal = _proposal()
+    proposal["items"][0]["assignees"] = [login]
+    authoring_filing.confirm(svc, store, _proposed(chat, proposal), project, account)
+    issues = {p["index"]: p for kind, _, p in _planned(w) if kind == "authoring_issue"}
+    assert issues[0]["assignees"] == ["filer"]
+
+
+@requires_db
 @pytest.mark.parametrize(
     "bad",
-    ["bob", [7], ["acme/team"], ["bad login!"], [f"user-{i}" for i in range(11)]],
+    [
+        "bob",
+        [7],
+        ["acme/team"],
+        ["bad login!"],
+        ["bob-"],
+        ["bob--smith"],
+        [f"user-{i}" for i in range(11)],
+    ],
 )
 def test_bad_item_assignees_are_rejected_before_filing(chat, bad):
     w, svc, store, project, account = chat

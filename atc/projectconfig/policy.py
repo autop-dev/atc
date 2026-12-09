@@ -37,13 +37,13 @@ FEEDBACK_DEFAULTS = {"humans": "write", "bots": {}, "max_rounds_per_head": 2}
 FEEDBACK_MAX_ROUNDS = 10
 _BOT_LOGIN = re.compile(r"^[A-Za-z0-9-]+\[bot\]$")
 FILER = "filer"
-USER_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+USER_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 
 
 def issue_assignees(scope: str, raw: Any, problems: list[str]) -> tuple[str, ...]:
     """The users assigned to a console-filed issue; ``filer`` is resolved
     against the session only when the proposal is read or confirmed."""
-    if raw is None or raw == FILER:
+    if raw == FILER:
         return (FILER,)
     if isinstance(raw, list) and len(raw) <= 10:
         normalized = [x.removeprefix("@") if isinstance(x, str) else None for x in raw]

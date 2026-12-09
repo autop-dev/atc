@@ -134,6 +134,7 @@ class FakeGitHub(
         # issue can refuse the request without affecting its create or card.
         self.unassignable_logins: set[str] = set()
         self.issue_assignee_errors: dict[tuple[str, int], int] = {}
+        self.issue_assignee_non_json = False
         # (repo, ref, path) → text, or raw bytes served as they are.
         self.files: dict[tuple[str, str, str], str | bytes] = {}
         # (repo, ref, path) → the status a contents read of it answers.
@@ -1283,7 +1284,11 @@ class FakeGitHub(
                 not in {value.casefold() for value in self.unassignable_logins}
             ]
             issue["assignees"] = [{"login": login} for login in accepted]
-            response = httpx.Response(201, json=issue)
+            response = (
+                httpx.Response(201, text="not json")
+                if self.issue_assignee_non_json
+                else httpx.Response(201, json=issue)
+            )
         elif parts[4] == "pulls" and what == "requested_reviewers":
             response = httpx.Response(201, json={})
         else:

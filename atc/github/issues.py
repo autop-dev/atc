@@ -580,14 +580,19 @@ def add_assignees(
     number: int,
     logins: list[str],
 ) -> list[str]:
-    answer = client.request(
+    what = "POST /repos/{repo}/issues/{number}/assignees"
+    response = client.request(
         "POST",
         f"/repos/{repo}/issues/{int(number)}/assignees",
-        what="POST /repos/{repo}/issues/{number}/assignees",
+        what=what,
         bearer=token,
         json={"assignees": list(logins)},
         ok=(201,),
-    ).json()
+    )
+    try:
+        answer = response.json()
+    except ValueError as exc:
+        raise GitHubError(response.status_code, f"{what} (invalid JSON)") from exc
     return [
         str(assignee["login"])
         for assignee in answer.get("assignees", [])

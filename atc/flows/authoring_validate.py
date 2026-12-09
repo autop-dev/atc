@@ -202,7 +202,6 @@ def validate(
                 and len(assignees) <= 10
                 and all(
                     isinstance(login, str)
-                    and login.removeprefix("@").casefold() != policy.FILER
                     and policy.USER_LOGIN.fullmatch(login.removeprefix("@"))
                     for login in assignees
                 )
