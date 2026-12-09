@@ -231,13 +231,27 @@ def test_recorded_assignment_is_not_repeated_on_retry(chat):
     w.api.fake.fail_board_writes.add("add")
     session = _confirm(chat)
     w.run_actions()
-    first = len(w.writes("assignees"))
+    first = w.writes("assignees")
     row = _row(w, f"authoring:{session.id}:0:issue")
-    assert first == 1 and row["result"]["assigned"] == ["alice"]
+    assert len(first) == 1 and row["result"]["assigned"] == ["alice"]
+    repo, number = first[0]["repo"], first[0]["number"]
     w.api.fake.fail_board_writes.clear()
     _due(w)
     w.run_actions()
-    assert len(w.writes("assignees")) == first
+    # The other proposal items now file for the first time; only this
+    # issue's recorded assignment must remain unchanged across the retry.
+    assignments = w.writes("assignees")
+    assert [
+        write
+        for write in assignments
+        if (write["repo"], write["number"]) == (repo, number)
+    ] == first
+    assert len(assignments) == len(_proposal()["items"])
+    assert len({(write["repo"], write["number"]) for write in assignments}) == len(
+        assignments
+    )
+    assert _row(w, f"authoring:{session.id}:0:issue")["state"] == "done"
+    assert store.get(session.id).state == "filed"
     assert store.get(session.id).filing["items"]["0"]["assignees"] == ["alice"]
 
 
