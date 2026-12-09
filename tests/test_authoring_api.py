@@ -14,6 +14,7 @@ import pytest
 from atc.api import v1_authoring
 from atc.store import actions as outbox
 from atc.store.authoring import AuthoringStore
+from atc.store.project_members import ProjectMemberStore
 from atc.store.workspace_access import WorkspaceAccessStore
 from tests import factories as f
 from tests.conftest import requires_db
@@ -367,6 +368,48 @@ def test_session_read_shows_resolved_item_assignees(w):
     assert items[1]["assignees"] == ["bob"]
     assert items[2]["assignees"] == []
     assert items[3]["assignees"] == ["alice", "carol"]
+
+
+def test_deleted_creator_preview_matches_the_requesters_confirmation(w):
+    sid = _create(w)["id"]
+    _proposed(w, sid)
+    creator, _ = f.tenant(w.api.db, "deleted-creator", 44)
+    _sql(
+        w,
+        "UPDATE authoring_sessions SET created_by = %s WHERE id = %s",
+        creator.id,
+        sid,
+    )
+    _sql(w, "DELETE FROM tenants WHERE id = %s", creator.id)
+    w.api.fake.add_user("bob", 43)
+    bob = w.api.sign_in("bob")
+    ProjectMemberStore(w.api.db, w.workspace_id).grant(
+        w.project,
+        bob.me["tenant"]["id"],
+        actor_tenant_id=w.who.me["tenant"]["id"],
+    )
+    url = _url(w, f"/{sid}")
+
+    preview = bob.get(url)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["created_by"] is None
+    assert preview.json()["filing"] is None
+    assignees = [item["assignees"] for item in preview.json()["proposal"]["items"]]
+    assert assignees == [["bob"]] * len(_proposal()["items"])
+
+    confirmed = bob.post(f"{url}/confirm")
+    assert confirmed.status_code == 202, confirmed.text
+    assert confirmed.json()["filing"]["confirmed_by"] == {"login": "bob"}
+    planned = [a for a in w.actions() if a["kind"] == "authoring_issue"]
+    assert len(planned) == len(assignees)
+    for action in planned:
+        assert action["payload"]["assignees"] == assignees[action["payload"]["index"]]
+    # Once confirmed, another reader still sees the recorded confirmer.
+    after = w.who.get(url)
+    assert after.status_code == 200, after.text
+    assert [
+        item["assignees"] for item in after.json()["proposal"]["items"]
+    ] == assignees
 
 
 def test_filed_names_every_filed_issue_and_is_null_before_one(w):

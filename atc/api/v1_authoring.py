@@ -169,6 +169,7 @@ def _session(
     pinned: dict[str, str] | None = None,
     merge_row: dict | None = None,
     cfg: projectconfig.ProjectConfig | None = None,
+    requester_login: str | None = None,
 ) -> dict[str, Any]:
     """The contract's `Session`: the summary, messages, live turn, pin, spec
     (with its GitHub URL from the control repository and sha), proposal and
@@ -204,6 +205,8 @@ def _session(
         who = logins.get(str(session.created_by)) if session.created_by else None
         if who is None and session.confirmed_by:
             who = logins.get(str(session.confirmed_by))
+        if who is None:
+            who = requester_login
         items = []
         for index, item in enumerate(session.proposal.get("items") or []):
             issue = (entries.get(str(index)) or {}).get("issue")
@@ -359,6 +362,7 @@ def _read(scope: Scope, project: Project, session_id: str) -> dict[str, Any]:
         pinned=pinned,
         merge_row=merge_row,
         cfg=projectconfig.for_project(project),
+        requester_login=scope.ctx.tenant.login,
     )
 
 
