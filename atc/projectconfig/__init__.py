@@ -44,6 +44,7 @@ PROJECT_KEYS = frozenset(
         "scheduler",
         "limits",
         "question_mentions",
+        "issue_assignees",
         "obligatory_reviewers",
         "prompt_appends",
         "implement_timeout_seconds",
@@ -88,6 +89,7 @@ class ProjectConfig:
         default_factory=lambda: dict(policy.LIMIT_DEFAULTS)
     )
     question_mentions: dict = dataclasses.field(default_factory=dict)
+    issue_assignees: tuple[str, ...] = (policy.FILER,)
     obligatory_reviewers: dict = dataclasses.field(default_factory=dict)
     prompt_appends: dict = dataclasses.field(default_factory=dict)
     implement_timeout_seconds: int | None = None
@@ -310,6 +312,9 @@ def parse(
         scheduler=policy.scheduler(scope, raw.get("scheduler"), problems),
         limits=policy.limits(scope, raw.get("limits", {}), problems),
         question_mentions=keyed("question_mentions"),
+        issue_assignees=policy.issue_assignees(
+            scope, raw.get("issue_assignees"), problems
+        ),
         obligatory_reviewers=policy.reviewer_lists(
             scope, "obligatory_reviewers", keyed("obligatory_reviewers"), problems
         ),

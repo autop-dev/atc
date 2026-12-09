@@ -349,6 +349,26 @@ def test_the_read_carries_every_field_of_the_contract(w):
     assert listed["filed"] == body["filed"]
 
 
+def test_session_read_shows_resolved_item_assignees(w):
+    _set_config(w, {"issue_assignees": ["filer", "carol"]})
+    sid = _create(w)["id"]
+    proposal = _proposal()
+    proposal["items"][1]["assignees"] = ["@bob"]
+    proposal["items"][2]["assignees"] = []
+    _sql(
+        w,
+        "UPDATE authoring_sessions SET state = 'proposed', proposal = %s::jsonb "
+        "WHERE id = %s",
+        json.dumps(proposal),
+        sid,
+    )
+    items = w.who.get(_url(w, f"/{sid}")).json()["proposal"]["items"]
+    assert items[0]["assignees"] == ["alice", "carol"]
+    assert items[1]["assignees"] == ["bob"]
+    assert items[2]["assignees"] == []
+    assert items[3]["assignees"] == ["alice", "carol"]
+
+
 def test_filed_names_every_filed_issue_and_is_null_before_one(w):
     sid = _create(w)["id"]
     items = [

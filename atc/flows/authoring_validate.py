@@ -17,6 +17,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from atc.human_evidence import has_human_evidence
+from atc.projectconfig import policy
 from atc.redact import redact_text
 
 KINDS = ("epic", "story", "standalone")
@@ -194,6 +195,19 @@ def validate(
             found.append("human_intervention_missing")
         if redacts(item):
             found.append("redaction_would_alter")
+        if "assignees" in item:
+            assignees = item["assignees"]
+            if not (
+                isinstance(assignees, list)
+                and len(assignees) <= 10
+                and all(
+                    isinstance(login, str)
+                    and login.removeprefix("@").casefold() != policy.FILER
+                    and policy.USER_LOGIN.fullmatch(login.removeprefix("@"))
+                    for login in assignees
+                )
+            ):
+                found.append("bad_assignee")
         parent = item.get("parent")
         if kind == "story" and parent is not None:  # at most one, an epic
             if (

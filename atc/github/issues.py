@@ -573,6 +573,28 @@ def create_issue(
     ).json()
 
 
+def add_assignees(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    logins: list[str],
+) -> list[str]:
+    answer = client.request(
+        "POST",
+        f"/repos/{repo}/issues/{int(number)}/assignees",
+        what="POST /repos/{repo}/issues/{number}/assignees",
+        bearer=token,
+        json={"assignees": list(logins)},
+        ok=(201,),
+    ).json()
+    return [
+        str(assignee["login"])
+        for assignee in answer.get("assignees", [])
+        if isinstance(assignee, dict) and isinstance(assignee.get("login"), str)
+    ]
+
+
 def edit_body(
     client: GitHubClient, token: str, repo: str, number: int, body: str
 ) -> None:

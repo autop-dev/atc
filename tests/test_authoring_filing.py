@@ -6,6 +6,7 @@ the fake GitHub serving the pinned spec at its sha."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import threading
 import time
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from atc.db import Conflict, NotFound, Rejected
-from atc.flows import authoring_filing, authoring_validate
+from atc.flows import authoring_filing, authoring_validate, setup_plan
 from atc.flows.authoring_validate import validate
 from atc.store.authoring import AuthoringStore
 from atc.store.workspace import WorkspaceStore
@@ -548,6 +549,109 @@ def test_confirm_plans_every_write_in_order_and_moves_to_filing(chat):
             "SELECT action FROM audit_log WHERE action = 'authoring.filing'"
         ).fetchall()
     assert len(audit) == 1
+
+
+@requires_db
+def test_confirm_assigns_the_creator_not_the_confirmer(chat):
+    w, svc, store, project, account = chat
+    session = _proposed(chat)
+    with w.api.db.transaction() as conn:
+        bob = conn.execute(
+            "INSERT INTO tenants (github_user_id, login) VALUES (99174, 'bob') "
+            "RETURNING id"
+        ).fetchone()["id"]
+        conn.execute(
+            "UPDATE authoring_sessions SET confirmed_by = %s WHERE id = %s",
+            (bob, session.id),
+        )
+    authoring_filing.confirm(svc, store, store.get(session.id), project, account)
+    issues = [p for kind, _, p in _planned(w) if kind == "authoring_issue"]
+    assert issues and {tuple(item["assignees"]) for item in issues} == {("alice",)}
+
+
+@requires_db
+def test_confirm_falls_back_to_the_confirmer_without_a_creator(chat):
+    w, svc, store, project, account = chat
+    session = _proposed(chat)
+    with w.api.db.transaction() as conn:
+        bob = conn.execute(
+            "INSERT INTO tenants (github_user_id, login) VALUES (99175, 'bob') "
+            "RETURNING id"
+        ).fetchone()["id"]
+        conn.execute(
+            "UPDATE authoring_sessions SET created_by = NULL, confirmed_by = %s "
+            "WHERE id = %s",
+            (bob, session.id),
+        )
+    authoring_filing.confirm(svc, store, store.get(session.id), project, account)
+    issues = [p for kind, _, p in _planned(w) if kind == "authoring_issue"]
+    assert issues and {tuple(item["assignees"]) for item in issues} == {("bob",)}
+
+
+@requires_db
+def test_confirm_merges_setting_and_filer(chat):
+    w, svc, store, project, account = chat
+    project = dataclasses.replace(
+        project, config={"issue_assignees": ["filer", "Alice", "carol"]}
+    )
+    authoring_filing.confirm(svc, store, _proposed(chat), project, account)
+    issues = [p for kind, _, p in _planned(w) if kind == "authoring_issue"]
+    assert issues and {tuple(item["assignees"]) for item in issues} == {
+        ("alice", "carol")
+    }
+
+
+@requires_db
+def test_item_assignees_override_the_setting(chat):
+    w, svc, store, project, account = chat
+    proposal = _proposal()
+    proposal["items"][0]["assignees"] = ["@bob"]
+    proposal["items"][1]["assignees"] = []
+    project = dataclasses.replace(project, config={"issue_assignees": ["carol"]})
+    authoring_filing.confirm(svc, store, _proposed(chat, proposal), project, account)
+    issues = {p["index"]: p for kind, _, p in _planned(w) if kind == "authoring_issue"}
+    assert issues[0]["assignees"] == ["bob"]
+    assert issues[1]["assignees"] == []
+    assert issues[2]["assignees"] == ["carol"]
+
+
+@requires_db
+@pytest.mark.parametrize(
+    "bad",
+    ["bob", [7], ["acme/team"], ["bad login!"], [f"user-{i}" for i in range(11)]],
+)
+def test_bad_item_assignees_are_rejected_before_filing(chat, bad):
+    w, svc, store, project, account = chat
+    proposal = _proposal()
+    proposal["items"][1]["assignees"] = bad
+    session = _proposed(chat, proposal)
+    with pytest.raises(Rejected, match=r"items\[1\]: bad_assignee"):
+        authoring_filing.confirm(svc, store, session, project, account)
+    assert store.get(session.id).state == "proposed"
+    assert not w.actions()
+
+
+@requires_db
+def test_setup_confirm_plans_no_assignees(chat):
+    w, svc, store, project, account = chat
+    session = store.create(project.id, account, kind="setup")
+    proposal = {
+        "plan": 1,
+        "writes": [
+            {"index": 0, "kind": "labels", "repo": "acme/app"},
+        ],
+        "scaffold": {"ref": "b" * 40, "version": 1},
+        "discarded": False,
+        "validation": [],
+    }
+    with w.api.db.transaction() as conn:
+        conn.execute(
+            "UPDATE authoring_sessions SET state = 'proposed', proposal = %s::jsonb "
+            "WHERE id = %s",
+            (json.dumps(proposal), session.id),
+        )
+    setup_plan.confirm(svc, store, store.get(session.id), project, account)
+    assert w.actions() and all("assignees" not in row["payload"] for row in w.actions())
 
 
 @requires_db

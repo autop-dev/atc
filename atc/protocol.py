@@ -86,7 +86,9 @@ PROTOCOL_MIN = 16
 #      register may carry tools_ready / tool_checks / tool_versions (spec 087).
 # 35 — a runner's implementation hold accepts an open blocker labelled
 #      release-ready (control spec 098).
-PROTOCOL_MAX = 35
+# 36 — authoring_turn results may carry items[].assignees (control spec 099);
+#      not gated.
+PROTOCOL_MAX = 36
 
 # The lowest negotiated version at which a runner understands each
 # wire-visible feature. A job that needs one says so in its packet

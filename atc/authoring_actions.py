@@ -9,7 +9,9 @@ Autop ATC with the ATC installation token only:
   issue with a `Blocked-by:` line per proposal-index blocker filed before
   it (S4.2 order is kept, FR-022); an answer without its number or node id
   records the item's error and retries (the marker finds a created issue);
-  the number is saved on the row before the card (Todo
+  the number is saved on the row, then requested assignees are added in one
+  fenced best-effort write whose accepted logins or error are saved before
+  the card (Todo
   and Priority, each stage saved on the row: a failed board write, or a
   Priority field without the item's option, records the item's error and
   retries with the saved issue), and the item's result goes to
@@ -293,6 +295,21 @@ def issue(ctx, a: store.Action) -> dict[str, Any]:
         _record_error(ctx, a, ws, index, {"error": str(exc)})
         raise
     ref = f"{ctx.repo}#{number}"
+    wanted = list(p.get("assignees") or [])
+    assignment = dict(a.result)
+    if wanted and "assigned" not in assignment:
+        _fence(ctx, a)
+        try:
+            got: list[str] | None = issues.add_assignees(
+                gh, token, ctx.repo, number, wanted
+            )
+            progress: dict[str, Any] = {"assigned": got}
+        except (GitHubUnavailable, GitHubError) as exc:
+            got = None
+            progress = {"assigned": [], "assign_error": str(exc)}
+        if not store.save_progress(db, a, progress):
+            raise _Lapsed()
+        assignment.update(progress)
     if not a.result.get("board"):
         try:
             _card(ctx, a, number, str(p["board"]["priority"]))
@@ -301,7 +318,18 @@ def issue(ctx, a: store.Action) -> dict[str, Any]:
             _record_error(ctx, a, ws, index, {"error": text})
             raise
     result = {"issue": number, "ref": ref, "note": "filed"}
-    return _settle(ctx, a, ws, result, items={index: {"issue": ref}})
+    filing = {"issue": ref}
+    if "assigned" in assignment:
+        assigned = list(assignment["assigned"])
+        filing["assignees"] = assigned
+        if "assign_error" in assignment:
+            filing["assign_error"] = assignment["assign_error"]
+        else:
+            got = {login.casefold() for login in assigned}
+            not_assigned = [login for login in wanted if login.casefold() not in got]
+            if not_assigned:
+                filing["not_assigned"] = not_assigned
+    return _settle(ctx, a, ws, result, items={index: filing})
 
 
 def branch(ctx, a: store.Action) -> dict[str, Any]:

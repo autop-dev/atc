@@ -490,6 +490,21 @@ def test_result_and_filing_shapes_are_checked(db, ws):
         store.add_message(other.id, "person", b"bytes")  # type: ignore[arg-type]
 
 
+def test_record_filing_accepts_and_carries_assignment_keys(db, ws):
+    store, project, account, _ = ws
+    session = store.create(project.id, account)
+    first = {
+        "issue": "alice-org/app#7",
+        "assignees": ["alice"],
+        "not_assigned": ["zed"],
+        "assign_error": "GitHub refused one login",
+    }
+    stored = store.record_filing(session.id, {0: first})
+    assert stored.filing["items"]["0"] == first
+    linked = store.record_filing(session.id, {0: {"issue": "alice-org/app#7"}})
+    assert linked.filing["items"]["0"] == first
+
+
 def test_job_references_stay_within_the_session_project(db, ws):
     store, project, _, jobs = ws
     session = store.create(project.id, None)

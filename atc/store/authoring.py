@@ -689,13 +689,36 @@ class AuthoringStore:
             raise Rejected(f"unknown filing repository step {repo_step!r}")
         entries: dict[str, dict] = {}
         for index, entry in (items or {}).items():
-            outcome = {k: v for k, v in dict(entry).items() if k in ("issue", "error")}
+            outcome = {
+                k: v
+                for k, v in dict(entry).items()
+                if k
+                in (
+                    "issue",
+                    "error",
+                    "assignees",
+                    "not_assigned",
+                    "assign_error",
+                )
+            }
+            strings = {
+                k: v
+                for k, v in outcome.items()
+                if k in ("issue", "error", "assign_error")
+            }
+            lists = {
+                k: v for k, v in outcome.items() if k in ("assignees", "not_assigned")
+            }
             if (
                 isinstance(index, bool)
                 or not isinstance(index, int)
                 or index < 0
-                or not outcome
-                or not all(isinstance(v, str) and v for v in outcome.values())
+                or not any(k in outcome for k in ("issue", "error"))
+                or not all(isinstance(v, str) and v for v in strings.values())
+                or not all(
+                    isinstance(v, list) and all(isinstance(login, str) for login in v)
+                    for v in lists.values()
+                )
             ):
                 raise Rejected(f"filing item {index!r} needs an issue or an error")
             entries[str(index)] = outcome
@@ -733,7 +756,17 @@ class AuthoringStore:
             row = self._open_for_writes(c, session_id)
             filing = dict(row["filing"] or {})
             if entries:
-                filing["items"] = {**filing.get("items", {}), **entries}
+                current_items = dict(filing.get("items", {}))
+                assignment_keys = ("assignees", "not_assigned", "assign_error")
+                for index, outcome in entries.items():
+                    previous = dict(current_items.get(index) or {})
+                    carried = {
+                        key: previous[key]
+                        for key in assignment_keys
+                        if key in previous and key not in outcome
+                    }
+                    current_items[index] = {**carried, **outcome}
+                filing["items"] = current_items
             if repo_entries:
                 current = dict(filing.get("repos") or {})
                 step_errors = {
