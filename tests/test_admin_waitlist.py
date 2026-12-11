@@ -9,7 +9,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from atc.api.deps import PLATFORM_ADMIN_GITHUB_USER_ID
+from atc.api.deps import PROTECTED_ADMIN_GITHUB_USER_ID
 from atc.db import NotFound
 from atc.store import IdentityStore
 from atc.store.admissions import AdmissionStore
@@ -57,7 +57,7 @@ def _admission_state(db) -> dict[str, list[dict]]:
 
 
 def test_admin_follows_user_id_not_login(api):
-    api.fake.add_user("renamed-operator", PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user("renamed-operator", PROTECTED_ADMIN_GITHUB_USER_ID)
     admin = api.sign_in("renamed-operator", link_orgs=False)
     _seed_waitlist(api, 101, "new-user")
 
@@ -69,7 +69,7 @@ def test_admin_follows_user_id_not_login(api):
 
 
 def test_operator_login_on_another_id_is_not_admin(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID + 1)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID + 1)
     impostor = api.sign_in(ADMIN_LOGIN, link_orgs=False)
 
     response = impostor.get(ADMIN)
@@ -81,7 +81,7 @@ def test_operator_login_on_another_id_is_not_admin(api):
 
 def test_waitlist_listing_is_admin_only(api):
     for login, user_id in (
-        (ADMIN_LOGIN.swapcase(), PLATFORM_ADMIN_GITHUB_USER_ID),
+        (ADMIN_LOGIN.swapcase(), PROTECTED_ADMIN_GITHUB_USER_ID),
         ("owner", 8),
         ("viewer", 9),
         ("member", 10),
@@ -144,7 +144,7 @@ def test_waitlist_listing_is_admin_only(api):
 
 def test_grant_creates_tenant_admission_and_next_sign_in(api):
     _restrict(api, ADMIN_LOGIN)
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     api.fake.add_user("carol", 4242)
     admin = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     _seed_waitlist(api, 4242, "carol")
@@ -189,6 +189,10 @@ def test_grant_creates_tenant_admission_and_next_sign_in(api):
     assert str(audits[0]["tenant_id"]) == body["tenant_id"]
     assert audits[0]["workspace_id"] is None
     assert audits[0]["detail"] == {
+        "actor": admin.me["tenant"]["id"],
+        "target": body["tenant_id"],
+        "from": "pending",
+        "to": "member",
         "github_user_id": 4242,
         "login": "carol",
         "admitted_by_tenant_id": admin.me["tenant"]["id"],
@@ -200,7 +204,7 @@ def test_grant_creates_tenant_admission_and_next_sign_in(api):
 
 
 def test_grant_missing_row_and_raced_sign_in(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     api.fake.add_user("carol", 4242)
     admin = api.sign_in(ADMIN_LOGIN, link_orgs=False)
 
@@ -250,7 +254,7 @@ def test_grant_missing_row_and_raced_sign_in(api):
 
 
 def test_concurrent_grants_create_one_complete_admission(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     admin = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     _seed_waitlist(api, 4242, "carol")
     admissions = AdmissionStore(api.db)
@@ -310,7 +314,7 @@ def test_concurrent_grants_create_one_complete_admission(api):
 
 
 def test_grant_rolls_back_every_write_when_audit_fails(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     admin = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     _seed_waitlist(api, 4242, "carol")
     before = _admission_state(api.db)
@@ -348,7 +352,7 @@ def test_grant_rolls_back_every_write_when_audit_fails(api):
 
 
 def test_grant_guards_csrf_origin_and_non_admin(api):
-    api.fake.add_user(ADMIN_LOGIN, PLATFORM_ADMIN_GITHUB_USER_ID)
+    api.fake.add_user(ADMIN_LOGIN, PROTECTED_ADMIN_GITHUB_USER_ID)
     api.fake.add_user("owner", 8)
     admin = api.sign_in(ADMIN_LOGIN, link_orgs=False)
     owner = api.sign_in("owner", link_orgs=False)

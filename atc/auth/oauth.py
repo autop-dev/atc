@@ -12,8 +12,8 @@
   stored, logged, or returned (FR-001).
 * While `ATC_SIGNUP_ALLOWLIST` is set (D99), a GitHub user with no tenant
   whose login is not listed gets no tenant, workspace, or session: they are
-  recorded on the waitlist and sent to `/signin?waitlist=1`. Existing tenants
-  are never locked out by the list.
+  recorded on the waitlist and sent to `/signin?waitlist=1`. Existing approved
+  tenants are never locked out by the list; Pending tenants remain waitlisted.
 * Every failure redirects to the console's sign-in page with a short error
   code, or answers 4xx/5xx with a fixed non-secret message (FR-008).
 """
@@ -127,10 +127,30 @@ def _revoke(svc: Services, token: str) -> None:
 
 
 def _may_register(svc: Services, github_user_id: int, login: str) -> bool:
+    tenant = svc.identity.tenant_by_github_user(github_user_id)
+    if tenant is not None and tenant.access_level == "pending":
+        return False
     allowlist = svc.settings.signup_allowlist
     if allowlist is None or login.lower() in allowlist:
         return True
-    return svc.identity.tenant_by_github_user(github_user_id) is not None
+    return tenant is not None
+
+
+def _waitlisted(svc: Services, user: dict) -> RedirectResponse:
+    svc.identity.waitlist(
+        github_user_id=int(user["id"]),
+        login=user["login"],
+        name=user.get("name"),
+        avatar_url=user.get("avatar_url"),
+    )
+    svc.identity.audit("waitlisted", detail={"login": user["login"]})
+    log.info("sign-in waitlisted: %s", user["login"])
+    # The login is public and lets the console say which GitHub account
+    # was used: the usual cause is a browser signed in to another one.
+    query = urllib.parse.urlencode({"waitlist": "1", "login": user["login"]})
+    response = _to_console(svc, f"/signin?{query}")
+    _delete_oauth_cookie(response, svc)
+    return response
 
 
 @router.get("/auth/github/callback")
@@ -174,27 +194,16 @@ def callback(
         del user_token
 
     try:
-        if not _may_register(svc, int(user["id"]), user["login"]):
-            svc.identity.waitlist(
+        may_register = _may_register(svc, int(user["id"]), user["login"])
+        if may_register:
+            tenant, workspace = svc.identity.upsert_tenant(
                 github_user_id=int(user["id"]),
                 login=user["login"],
                 name=user.get("name"),
                 avatar_url=user.get("avatar_url"),
             )
-            svc.identity.audit("waitlisted", detail={"login": user["login"]})
-            log.info("sign-in waitlisted: %s", user["login"])
-            # The login is public and lets the console say which GitHub account
-            # was used: the usual cause is a browser signed in to another one.
-            query = urllib.parse.urlencode({"waitlist": "1", "login": user["login"]})
-            response = _to_console(svc, f"/signin?{query}")
-            _delete_oauth_cookie(response, svc)
-            return response
-        tenant, workspace = svc.identity.upsert_tenant(
-            github_user_id=int(user["id"]),
-            login=user["login"],
-            name=user.get("name"),
-            avatar_url=user.get("avatar_url"),
-        )
+        if not may_register or tenant.access_level == "pending":
+            return _waitlisted(svc, user)
         # Memberships identify owned organisations before any App is installed.
         # Only public account ids survive on the session; membership roles are
         # checked again through the ATC App when the organisation is linked.
@@ -211,12 +220,13 @@ def callback(
                 intake.upsert_account(conn, account)
         candidates = sorted(accounts)
         token = sessions.new_token()
-        svc.identity.create_session(
+        if not svc.identity.create_session(
             sessions.token_hash(token),
             tenant.id,
             svc.settings.session_ttl_seconds,
             candidates,
-        )
+        ):
+            return _waitlisted(svc, user)
         svc.identity.audit(
             "sign_in",
             tenant_id=tenant.id,

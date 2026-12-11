@@ -994,8 +994,10 @@ def authenticate(db: Database, credential_hash: str) -> RunnerIdentity | None:
         row = conn.execute(
             "SELECT c.workspace_id, c.runner_id, r.drain_requested "
             "FROM runner_credentials c JOIN runners r ON r.id = c.runner_id "
+            "JOIN workspaces w ON w.id = c.workspace_id "
+            "JOIN tenants t ON t.id = w.tenant_id "
             "WHERE c.credential_hash = %s AND c.revoked_at IS NULL "
-            "AND r.revoked_at IS NULL",
+            "AND r.revoked_at IS NULL AND t.access_level <> 'pending'",
             (credential_hash,),
         ).fetchone()
     if row is None:
