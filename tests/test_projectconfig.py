@@ -446,6 +446,27 @@ def test_pre_review_effort_rejects_unknown_values(effort):
         projectconfig.validate(raw, org_login="acme")
 
 
+@pytest.mark.parametrize("root", [False, True])
+def test_pre_review_null_effort_is_not_inherited_from_profile(root):
+    agents = {
+        "profiles": {"reviewer": {"runtime": "codex", "model": "sol", "effort": "low"}},
+        "flows": {"pre_review": {"profile": "reviewer", "effort": None}},
+    }
+    if root:
+        cfg, problems = projectconfig.parse({}, root_agents=agents)
+    else:
+        cfg, problems = projectconfig.parse({"agents": agents})
+        with pytest.raises(Rejected, match="low, medium, high, xhigh, max"):
+            projectconfig.validate({"agents": agents}, org_login="acme")
+    assert any(
+        "flows.pre_review effort None must be one of low, medium, high, xhigh, max"
+        in problem
+        for problem in problems
+    )
+    # Invalid stored values use the universal default, not the profile effort.
+    assert res.pre_review_effort(cfg) == "high"
+
+
 def test_pre_review_effort_defaults_high():
     cfg = _cfg(
         {

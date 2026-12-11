@@ -303,6 +303,7 @@ def agents_to_llm(
     }
     pre_review = raw_flows.get("pre_review")
     if isinstance(pre_review, dict) and "effort" in pre_review:
+        block["flows"]["pre_review"]["effort"] = pre_review["effort"]
         block["flows"]["pre_review"][PRE_REVIEW_EFFORT_MARKER] = True
     return (
         block,
