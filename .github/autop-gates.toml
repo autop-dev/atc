@@ -15,7 +15,7 @@ run = ".venv/bin/ruff check ."
 [[gate]]
 name = "pytest"
 run = ".venv/bin/pytest -v"
-why = "Store and API tests skip without ATC_TEST_DATABASE_URL; CI runs them"
+why = "Store tests skip without ATC_TEST_DATABASE_URL; a runner with compose.testdb.yml sets it, so run them when set"
 
 [[gate]]
 name = "pytest against PostgreSQL and coverage"
