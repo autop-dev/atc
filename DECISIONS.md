@@ -3106,3 +3106,15 @@ split fake unchanged. Rejected: removing the parent-read assertion or changing
 production epic routing, which would lose acceptance coverage or weaken
 existing issue-parent constraints. PostgreSQL execution remains CI-only under
 the repository gate declaration.
+
+### 2026-12-12 — CI repair: bind the timeout fixture to its PR head
+
+All three PostgreSQL shards failed the PR cases of the bounded-refusal test
+before validation: the fixture seeded a pull request at `SHA` but created its
+request without that head. Pass the seeded SHA to the existing request helper,
+as other PR recovery tests do, so the real coordinator accepts the sequence
+and the test reaches the persistent dependency failure. Keep every refusal,
+exactly-once publication, terminal-state, and no-work assertion unchanged.
+Rejected: relaxing the coordinator's verified-head requirement or assertions;
+the failure is incomplete test setup, not a product-policy defect. PostgreSQL
+execution remains CI-only under the repository gate declaration.

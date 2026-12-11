@@ -533,7 +533,12 @@ def test_unavailable_validation_refuses_once_after_bound(
     world, _project = recovered
     if target_kind == "pr":
         api.fake.add_pull(APP["full_name"], 7, sha=SHA)
-    store, request = _request(api, recovered, target_kind=target_kind)
+    store, request = _request(
+        api,
+        recovered,
+        target_kind=target_kind,
+        head=SHA if target_kind == "pr" else None,
+    )
     api.db.execute(
         "UPDATE comment_requests SET created_at = "
         "CURRENT_TIMESTAMP - INTERVAL '30 minutes' WHERE id = %s",
