@@ -256,6 +256,16 @@ class WorkspaceAccessStore:
             self.db.transaction() if conn is None else contextlib.nullcontext(conn)
         )
         with transaction as conn:
+            # Match platform revocation's tenant-before-workspace lock order.
+            target = conn.execute(
+                "SELECT github_user_id, access_level FROM tenants "
+                "WHERE id = %s FOR UPDATE",
+                (target_tenant_id,),
+            ).fetchone()
+            if target is None:
+                raise NotFound("workspace or identity does not exist")
+            if transition == "grant" and target["access_level"] == "pending":
+                raise Rejected("a Pending account cannot be a Viewer")
             owner = conn.execute(
                 """
                 SELECT w.tenant_id, t.github_user_id
@@ -266,11 +276,7 @@ class WorkspaceAccessStore:
                 """,
                 (workspace_id,),
             ).fetchone()
-            target = conn.execute(
-                "SELECT github_user_id FROM tenants WHERE id = %s",
-                (target_tenant_id,),
-            ).fetchone()
-            if owner is None or target is None:
+            if owner is None:
                 raise NotFound("workspace or identity does not exist")
             if int(owner["github_user_id"]) != owner_github_user_id:
                 raise Rejected("workspace owner does not match")

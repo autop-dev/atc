@@ -136,6 +136,23 @@ def _may_register(svc: Services, github_user_id: int, login: str) -> bool:
     return tenant is not None
 
 
+def _waitlisted(svc: Services, user: dict) -> RedirectResponse:
+    svc.identity.waitlist(
+        github_user_id=int(user["id"]),
+        login=user["login"],
+        name=user.get("name"),
+        avatar_url=user.get("avatar_url"),
+    )
+    svc.identity.audit("waitlisted", detail={"login": user["login"]})
+    log.info("sign-in waitlisted: %s", user["login"])
+    # The login is public and lets the console say which GitHub account
+    # was used: the usual cause is a browser signed in to another one.
+    query = urllib.parse.urlencode({"waitlist": "1", "login": user["login"]})
+    response = _to_console(svc, f"/signin?{query}")
+    _delete_oauth_cookie(response, svc)
+    return response
+
+
 @router.get("/auth/github/callback")
 def callback(
     request: Request,
@@ -186,20 +203,7 @@ def callback(
                 avatar_url=user.get("avatar_url"),
             )
         if not may_register or tenant.access_level == "pending":
-            svc.identity.waitlist(
-                github_user_id=int(user["id"]),
-                login=user["login"],
-                name=user.get("name"),
-                avatar_url=user.get("avatar_url"),
-            )
-            svc.identity.audit("waitlisted", detail={"login": user["login"]})
-            log.info("sign-in waitlisted: %s", user["login"])
-            # The login is public and lets the console say which GitHub account
-            # was used: the usual cause is a browser signed in to another one.
-            query = urllib.parse.urlencode({"waitlist": "1", "login": user["login"]})
-            response = _to_console(svc, f"/signin?{query}")
-            _delete_oauth_cookie(response, svc)
-            return response
+            return _waitlisted(svc, user)
         # Memberships identify owned organisations before any App is installed.
         # Only public account ids survive on the session; membership roles are
         # checked again through the ATC App when the organisation is linked.
@@ -216,12 +220,13 @@ def callback(
                 intake.upsert_account(conn, account)
         candidates = sorted(accounts)
         token = sessions.new_token()
-        svc.identity.create_session(
+        if not svc.identity.create_session(
             sessions.token_hash(token),
             tenant.id,
             svc.settings.session_ttl_seconds,
             candidates,
-        )
+        ):
+            return _waitlisted(svc, user)
         svc.identity.audit(
             "sign_in",
             tenant_id=tenant.id,

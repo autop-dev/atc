@@ -3,6 +3,25 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #25 — serialize sessions and Viewer grants with revocation
+
+### 2026-12-12 — Recheck access under the tenant lock
+
+For spec 097 FR-008, session creation locks the tenant and checks its current
+level in the insertion transaction. A refused creation returns the existing
+OAuth waitlist response without a session cookie or sign-in audit. Viewer
+changes acquire the target tenant lock before the workspace lock; grants
+reject Pending targets, while revocation can still remove their existing
+grants. Rejected: relying on the callback's tenant snapshot or an unlocked
+Viewer eligibility check, because revocation can commit before either insert.
+
+Regression coverage checks the post-upsert callback interleaving and both
+transaction orderings for session creation and new/existing Viewer grants,
+including reapproval. PostgreSQL execution is reserved for the declared CI
+gate. The pinned plan's console quickstart requires an interactive browser
+and a person; it is not attempted in this headless backend repair.
+Visual verification: pending human.
+
 ## Issue #22 — exercise the production Git transport allowlist
 
 ### 2026-12-06 — Serve the seam origin over loopback HTTPS

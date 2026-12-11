@@ -9,14 +9,15 @@ import time
 
 import pytest
 
-from atc.auth import oauth
-from atc.db import NotFound
+from atc.auth import oauth, sessions
+from atc.db import NotFound, Rejected
 from atc.store import IdentityStore
 from atc.store.admissions import AdmissionStore
 from atc.store.platform_members import PlatformMemberStore
 from atc.store.project_members import ProjectMemberStore
 from atc.store.project_runners import ProjectRunnerStore
 from atc.store.runners import RunnerStore
+from atc.store.workspace_access import WorkspaceAccessStore
 from tests.conftest import requires_db
 from tests.test_access_levels import _callback
 from tests.test_admin_members import MEMBERS, _admin, _owned_project, _pending, _user
@@ -276,7 +277,10 @@ def test_attachment_first_then_revocation_completes_and_detaches(
     ]
 
 
-def test_sign_in_past_registration_check_preserves_revocation(api, monkeypatch):
+@pytest.mark.parametrize("boundary", ["registration-check", "tenant-upsert"])
+def test_sign_in_past_registration_check_preserves_revocation(
+    api, monkeypatch, boundary
+):
     admin, target, _ = _world(api)
     target_id = target.me["tenant"]["id"]
     identity = IdentityStore(api.db)
@@ -290,10 +294,34 @@ def test_sign_in_past_registration_check_preserves_revocation(api, monkeypatch):
         )
         return allowed
 
+    upsert_tenant = IdentityStore.upsert_tenant
+
+    def revoke_after_upsert(store, **kwargs):
+        result = upsert_tenant(store, **kwargs)
+        assert result[0].access_level == "member"
+        PlatformMemberStore(api.db).revoke(
+            target_id, actor_tenant_id=admin.me["tenant"]["id"]
+        )
+        return result
+
+    with api.db.transaction() as conn:
+        sign_ins_before = conn.execute(
+            "SELECT count(*) AS n FROM audit_log "
+            "WHERE action = 'sign_in' AND tenant_id = %s",
+            (target_id,),
+        ).fetchone()["n"]
     with monkeypatch.context() as patch:
-        patch.setattr(oauth, "_may_register", revoke_after_check)
+        if boundary == "registration-check":
+            patch.setattr(oauth, "_may_register", revoke_after_check)
+        else:
+            patch.setattr(IdentityStore, "upsert_tenant", revoke_after_upsert)
         client, response = _callback(api, "target")
     assert response.headers["location"].endswith("/signin?waitlist=1&login=target")
+    cookie_name = sessions.session_cookie_name(api.app.state.services.settings)
+    assert not any(
+        cookie.startswith(f"{cookie_name}=")
+        for cookie in response.headers.get_list("set-cookie")
+    )
     assert client.get("/api/v1/me").status_code == 401
     with api.db.transaction() as conn:
         waiting = conn.execute(
@@ -308,12 +336,152 @@ def test_sign_in_past_registration_check_preserves_revocation(api, monkeypatch):
             ).fetchone()
             is None
         )
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM audit_log "
+                "WHERE action = 'sign_in' AND tenant_id = %s",
+                (target_id,),
+            ).fetchone()["n"]
+            == sign_ins_before
+        )
     _, refused = _callback(api, "target")
     assert refused.headers["location"].endswith("/signin?waitlist=1&login=target")
     assert identity.tenant(target_id).access_level == "pending"
     assert admin.post(f"{MEMBERS}/pending/801/approve").status_code == 200
     assert identity.tenant(target_id).access_level == "member"
     assert identity.workspaces(target_id)[0].id == target.workspace_id
+    assert client.get("/api/v1/me").status_code == 401
+    assert target.get("/api/v1/me").status_code == 401
+    fresh, response = _callback(api, "target")
+    assert response.status_code == 303
+    assert fresh.get("/api/v1/me").status_code == 200
+
+
+@pytest.mark.parametrize("write", ["session", "viewer", "existing-viewer"])
+@pytest.mark.parametrize("first", ["write", "revoke"])
+def test_session_and_viewer_writes_serialize_with_revocation(
+    api, monkeypatch, write, first
+):
+    admin, target, _ = _world(api)
+    actor_id = admin.me["tenant"]["id"]
+    target_id = target.me["tenant"]["id"]
+    identity = IdentityStore(api.db)
+    access = WorkspaceAccessStore(api.db)
+    token_hash = sessions.token_hash(sessions.new_token())
+
+    def grant_viewer():
+        return access.grant_viewer(
+            admin.workspace_id,
+            target_id,
+            owner_github_user_id=admin.me["tenant"]["github_user_id"],
+            operator="test-admin",
+            reason="review regression",
+        )
+
+    # An existing grant also makes revocation acquire the workspace lock.
+    if write == "existing-viewer":
+        assert grant_viewer()
+    transaction = api.db.transaction
+    local = threading.local()
+    locked, second_started, release = (threading.Event() for _ in range(3))
+    pids = {}
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            if (
+                getattr(local, "role", None) == "first"
+                and "FROM tenants" in query
+                and "FOR UPDATE" in query
+                and not locked.is_set()
+            ):
+                locked.set()
+                assert release.wait(10), "first transaction was not released"
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            role = getattr(local, "role", None)
+            if role:
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+                pids[role] = conn.info.backend_pid
+                if role == "second":
+                    second_started.set()
+            yield PausedConnection(conn)
+
+    def run(role, operation):
+        local.role = role
+        if operation == "revoke":
+            return PlatformMemberStore(api.db).revoke(
+                target_id, actor_tenant_id=actor_id
+            )
+        if write == "session":
+            return identity.create_session(token_hash, target_id, 3600)
+        try:
+            return grant_viewer()
+        except Rejected:
+            return "rejected"
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first_result = pool.submit(run, "first", first)
+        try:
+            assert locked.wait(5), "first operation did not lock the tenant"
+            second_result = pool.submit(
+                run, "second", "revoke" if first == "write" else "write"
+            )
+            assert second_started.wait(5)
+            deadline = time.monotonic() + 5
+            while True:
+                with transaction() as conn:
+                    blockers = conn.execute(
+                        "SELECT pg_blocking_pids(%s) AS pids", (pids["second"],)
+                    ).fetchone()["pids"]
+                if pids["first"] in blockers:
+                    break
+                assert time.monotonic() < deadline, "second operation did not wait"
+                time.sleep(0.01)
+        finally:
+            release.set()
+        results = (first_result.result(timeout=10), second_result.result(timeout=10))
+
+    if first == "write":
+        assert results == (write != "existing-viewer", True)
+    else:
+        assert results == (True, False if write == "session" else "rejected")
+    assert identity.tenant(target_id).access_level == "pending"
+    assert identity.session_tenant(token_hash) is None
+    assert access.workspace(target_id, admin.workspace_id) is None
+    with transaction() as conn:
+        session = conn.execute(
+            "SELECT revoked_at FROM sessions WHERE token_hash = %s", (token_hash,)
+        ).fetchone()
+        if write == "session" and first == "write":
+            assert session is not None and session["revoked_at"] is not None
+        else:
+            assert session is None
+        audits = conn.execute(
+            "SELECT action FROM audit_log "
+            "WHERE action IN ('workspace.viewer.granted', 'workspace.viewer.revoked') "
+            "ORDER BY id"
+        ).fetchall()
+    expected = (
+        ["workspace.viewer.granted", "workspace.viewer.revoked"]
+        if write == "existing-viewer" or (write == "viewer" and first == "write")
+        else []
+    )
+    assert [row["action"] for row in audits] == expected
+    AdmissionStore(api.db).admit(801, admin_tenant_id=actor_id)
+    assert identity.tenant(target_id).access_level == "member"
+    assert identity.session_tenant(token_hash) is None
+    assert access.workspace(target_id, admin.workspace_id) is None
 
 
 def test_approval_restores_pending_tenant_without_revocation_marker(api):
