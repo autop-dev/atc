@@ -260,7 +260,12 @@ def validate(
             svc.github, reads.token, reads.repo, source.author, strict=True
         ):
             return _refused(source, "access_denied")
-        found_source = _source(reads, source)
+        try:
+            found_source = _source(reads, source)
+        except GitHubError as exc:
+            if exc.status == 404:
+                return _refused(source, "source_unavailable", superseded=True)
+            raise
         if not _source_is_current(source, found_source):
             return _refused(source, "source_changed", superseded=True)
 
@@ -288,7 +293,7 @@ def validate(
                     else "policy_hold"
                 ),
             )
-        if _parent_hold(reads, source.number):
+        if not is_pr and _parent_hold(reads, source.number):
             return _refused(source, "policy_hold")
 
         actions = ["explain"]
@@ -375,11 +380,9 @@ def validate(
             target_head=head,
             review_target=review_target,
         )
-    except GitHubError as exc:
-        return _refused(
-            source,
-            "source_unavailable" if exc.status == 404 else "policy_unavailable",
-            superseded=exc.status == 404,
-        )
+    except github_reads.HiddenParent:
+        return _refused(source, "source_unavailable", superseded=True)
+    except GitHubError:
+        return _refused(source, "policy_unavailable")
     except (Rejected, TypeError, ValueError):
         return _refused(source, "policy_unavailable")

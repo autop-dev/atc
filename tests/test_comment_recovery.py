@@ -458,6 +458,104 @@ def test_unified_recovery_unknown(api, recovered):
     assert len(api.fake.comments[(APP["full_name"], 7)]) == 1
 
 
+def test_unavailable_validation_defers_silently_within_bound(api, recovered):
+    _world, _project = recovered
+    store, request = _request(api, recovered)
+    api.db.execute(
+        "UPDATE comment_requests SET next_check_at = CURRENT_TIMESTAMP WHERE id = %s",
+        (request["id"],),
+    )
+    assert comment_recovery.recover_due(api.app.state.services) == 1
+    (advance,) = outbox.claim_due(api.db)
+    api.fake.down = True
+
+    assert actions.execute(api.app.state.services, advance) == "pending"
+
+    current = store.get(str(request["id"]))
+    assert (current["state"], current["revision"]) == ("ready", 1)
+    with api.db.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"] == 0
+        deferred = conn.execute(
+            "SELECT state, not_before FROM plane_actions WHERE id = %s", (advance.id,)
+        ).fetchone()
+        assert deferred["state"] == "pending"
+        assert conn.execute(
+            "SELECT %s BETWEEN CURRENT_TIMESTAMP + INTERVAL '25 seconds' "
+            "AND CURRENT_TIMESTAMP + INTERVAL '35 seconds' AS bounded",
+            (deferred["not_before"],),
+        ).fetchone()["bounded"]
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM plane_actions WHERE kind = 'comment_once'"
+            ).fetchone()["n"]
+            == 0
+        )
+
+
+def test_unavailable_validation_refuses_once_after_bound(api, recovered):
+    _world, _project = recovered
+    store, request = _request(api, recovered)
+    api.db.execute(
+        "UPDATE comment_requests SET created_at = "
+        "CURRENT_TIMESTAMP - INTERVAL '30 minutes' WHERE id = %s",
+        (request["id"],),
+    )
+    api.fake.down = True
+
+    assert _advance(api, store, request["id"]) == {"state": "refused"}
+
+    current = store.get(str(request["id"]))
+    assert (current["state"], current["reason"]) == (
+        "refused",
+        "policy_unavailable",
+    )
+    with api.db.transaction() as conn:
+        actions_before = conn.execute(
+            "SELECT count(*) AS n FROM plane_actions"
+        ).fetchone()["n"]
+        replies = conn.execute(
+            "SELECT count(*) AS n FROM plane_actions "
+            "WHERE kind = 'comment_once' AND payload->>'request_id' = %s "
+            "AND payload->>'body' LIKE '%%outcome=refused%%'",
+            (str(request["id"]),),
+        ).fetchone()["n"]
+    assert replies == 1
+
+    assert _advance(api, store, request["id"]) == {"state": "stale"}
+    with api.db.transaction() as conn:
+        actions_after = conn.execute(
+            "SELECT count(*) AS n FROM plane_actions"
+        ).fetchone()["n"]
+    assert actions_after == actions_before
+
+
+def test_validation_recovering_within_bound_proceeds(api, recovered):
+    _world, _project = recovered
+    store, request = _request(api, recovered)
+    api.fake.down = True
+    with pytest.raises(GitHubUnavailable):
+        _advance(api, store, request["id"])
+
+    api.fake.down = False
+    outcome = _advance(api, store, request["id"])
+    assert outcome["state"] == "running"
+    assert outcome["job_id"] is not None
+    current = store.get(str(request["id"]))
+    assert current["state"] == "running"
+    assert current["reason"] is None
+    with api.db.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"] == 1
+        assert (
+            conn.execute(
+                "SELECT count(*) AS n FROM plane_actions "
+                "WHERE kind = 'comment_once' AND payload->>'request_id' = %s "
+                "AND payload->>'body' LIKE '%%outcome=refused%%'",
+                (str(request["id"]),),
+            ).fetchone()["n"]
+            == 0
+        )
+
+
 def _advance(api, store, request_id):
     current = store.get(str(request_id))
     action = SimpleNamespace(

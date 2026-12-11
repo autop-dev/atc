@@ -16,6 +16,7 @@ from atc.flows import (
 )
 from atc.flows.outcomes import MAX_HUMAN_REVIEW_ATTEMPTS
 from atc.github import pulls
+from atc.github.client import GitHubError
 from atc.store.workspace import WorkspaceStore
 from tests.conftest import requires_db
 from tests.world import APP, MOVED, REVIEW_ON, SHA, World
@@ -145,6 +146,56 @@ def test_hidden_parent_refuses_the_comment_request_as_unverified(guarded, api):
     }
     result = _validate(api, project, _invocation(api), template="code")
     assert result.reason == "source_unavailable"
+
+
+def test_pull_request_target_skips_native_parent_read(guarded, api):
+    _world, project = guarded
+    api.fake.add_pull(APP["full_name"], 12, sha=SHA)
+    invocation = _invocation(api, number=12, source_id=604, pr=True)
+
+    result = _validate(api, project, invocation, template="review")
+
+    assert _authorized(result)
+    assert (result.review_target, result.target_head) == (12, SHA)
+    assert ("GET", "/repos/acme/app/issues/12/parent") not in api.fake.requests
+
+
+def test_non_source_404_is_policy_unavailable(guarded, api, monkeypatch):
+    _world, project = guarded
+    api.fake.add_pull(APP["full_name"], 12, sha=SHA)
+    invocation = _invocation(api, number=12, source_id=605, pr=True)
+
+    def missing_pull(*_args, **_kwargs):
+        raise GitHubError(404, "pull unavailable")
+
+    monkeypatch.setattr(pulls, "pull", missing_pull)
+
+    result = _validate(api, project, invocation, template="review")
+
+    assert (_authorized(result), result.superseded, result.reason) == (
+        False,
+        False,
+        "policy_unavailable",
+    )
+
+
+def test_deleted_source_is_superseded(guarded, api):
+    _world, project = guarded
+    api.fake.issues[(APP["full_name"], 7)] = {
+        "number": 7,
+        "state": "open",
+        "labels": [],
+    }
+    invocation = _invocation(api, source_id=606)
+    del api.fake.issue_comment_by_id[(APP["full_name"], 606)]
+
+    result = _validate(api, project, invocation, template="code")
+
+    assert (_authorized(result), result.superseded, result.reason) == (
+        False,
+        True,
+        "source_unavailable",
+    )
 
 
 def test_comment_policy_refusal(guarded, api, monkeypatch):

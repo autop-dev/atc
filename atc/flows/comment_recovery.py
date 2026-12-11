@@ -28,6 +28,7 @@ from atc.store.comment_requests import CommentRequestStore
 TERMINAL = frozenset({"succeeded", "refused", "failed", "superseded"})
 FINAL = TERMINAL | {"blocked", "needs_clarification"}
 UNKNOWN = frozenset({"policy_unavailable"})
+UNAVAILABLE_REFUSAL_AFTER = dt.timedelta(minutes=30)
 # Refusals that get no in-thread notice: see `_stop`.
 _SILENT_REFUSALS = frozenset({"access_denied", "target_ineligible"})
 
@@ -476,8 +477,11 @@ def advance(svc: Any, action: Any) -> dict[str, Any]:
     store = CommentRequestStore(svc.database(), action.workspace_id)
     request = store.get(request_id)
     if int(request["revision"]) != expected or request["state"] in FINAL:
-        with svc.database().transaction() as conn:
-            _next(conn, action, request)
+        # `_stop` already planned a refusal atomically; superseded requests
+        # are intentionally silent. A stale advance must not add a summary.
+        if request["state"] not in {"refused", "superseded"}:
+            with svc.database().transaction() as conn:
+                _next(conn, action, request)
         return {"state": "stale"}
     project = WorkspaceStore(svc.database(), action.workspace_id).project(
         str(request["project_id"])
@@ -537,6 +541,17 @@ def advance(svc: Any, action: Any) -> dict[str, Any]:
     step = next((s for s in request["steps"] if s["state"] == "pending"), None)
     validation = _validation(svc, project, request, step)
     if validation.reason in UNKNOWN:
+        with store.db.transaction() as conn:
+            unavailable_expired = bool(
+                conn.execute(
+                    "SELECT CURRENT_TIMESTAMP - created_at >= %s AS expired "
+                    "FROM comment_requests WHERE workspace_id = %s AND id = %s",
+                    (UNAVAILABLE_REFUSAL_AFTER, store.workspace_id, request_id),
+                ).fetchone()["expired"]
+            )
+        if unavailable_expired:
+            _stop(store, request_id, "policy_unavailable", False)
+            return {"state": "refused"}
         raise GitHubUnavailable(503, "comment request recovery")
     if validation.reason:
         if _clarify_target(svc, action, store, project, request, validation):
