@@ -483,6 +483,172 @@ def test_two_admins_revoking_each_other_both_complete(api, monkeypatch):
     )
 
 
+def test_revocations_crossing_workspaces_both_complete(api, monkeypatch):
+    """A is a project member in X and a Viewer in Y; B is the reverse.
+    Membership cleanup used to lock X (for A) and Y (for B), then Viewer
+    cleanup waited on the opposite workspace and PostgreSQL aborted one."""
+    admin, first, project_x = _world(api)
+    root_id = admin.me["tenant"]["id"]
+    second = _user(api, "other", 802)
+    _pending(api, 802, "other")
+    assert admin.post(f"{MEMBERS}/pending/802/approve").status_code == 200
+    owner_y = _user(api, "owner-y", 803)
+    project_y = _owned_project(api, owner_y, 820)
+    first_id = first.me["tenant"]["id"]
+    second_id = second.me["tenant"]["id"]
+    access = WorkspaceAccessStore(api.db)
+    assert ProjectMemberStore(api.db, admin.workspace_id).grant(
+        project_x.id, first_id, actor_tenant_id=root_id
+    )
+    assert ProjectMemberStore(api.db, owner_y.workspace_id).grant(
+        project_y.id, second_id, actor_tenant_id=owner_y.me["tenant"]["id"]
+    )
+    for workspace_id, owner_github_user_id, viewer_id in (
+        (owner_y.workspace_id, 803, first_id),
+        (admin.workspace_id, PROTECTED_ADMIN_GITHUB_USER_ID, second_id),
+    ):
+        assert access.grant_viewer(
+            workspace_id,
+            viewer_id,
+            owner_github_user_id=owner_github_user_id,
+            operator="test-admin",
+            reason="crossing regression",
+        )
+    transaction = api.db.transaction
+    local = threading.local()
+    both_locked = threading.Barrier(2, timeout=5)
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            if (
+                getattr(local, "paused", None) is False
+                and "FROM projects" in query
+                and "FOR UPDATE" in query
+            ):
+                # Each revocation holds its own member project before either
+                # reaches the other's workspace.
+                local.paused = True
+                both_locked.wait()
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            if getattr(local, "paused", None) is False:
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+            yield PausedConnection(conn)
+
+    def revoke(target_id):
+        local.paused = False
+        return PlatformMemberStore(api.db).revoke(target_id, actor_tenant_id=root_id)
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(revoke, first_id), pool.submit(revoke, second_id)]
+        assert [result.result(timeout=15) for result in results] == [True, True]
+
+    with transaction() as conn:
+        for table in ("project_members", "workspace_viewers"):
+            assert (
+                conn.execute(
+                    f"SELECT 1 FROM {table} WHERE tenant_id = ANY(%s::uuid[])",
+                    ([first_id, second_id],),
+                ).fetchone()
+                is None
+            )
+    assert access.workspace(first_id, owner_y.workspace_id) is None
+    assert access.workspace(second_id, admin.workspace_id) is None
+
+
+def test_revocations_sharing_a_workspace_lock_projects_first(api, monkeypatch):
+    """A is a member of two projects in W, B of the higher-id one. A per-
+    membership cleanup locked (low project, W), B then held the high project
+    while waiting for W, and A's next cleanup needed that project. Revocation
+    now locks all its projects before any workspace."""
+    admin, first, project_a = _world(api)
+    root_id = admin.me["tenant"]["id"]
+    project_b = _owned_project(api, admin, 811, slug="beta")
+    low, high = sorted([project_a, project_b], key=lambda project: project.id)
+    second = _user(api, "other", 802)
+    _pending(api, 802, "other")
+    assert admin.post(f"{MEMBERS}/pending/802/approve").status_code == 200
+    first_id = first.me["tenant"]["id"]
+    second_id = second.me["tenant"]["id"]
+    members = ProjectMemberStore(api.db, admin.workspace_id)
+    for project, tenant_id in ((low, first_id), (high, first_id), (high, second_id)):
+        assert members.grant(project.id, tenant_id, actor_tenant_id=root_id)
+    transaction = api.db.transaction
+    local = threading.local()
+    locked, second_started, release = (threading.Event() for _ in range(3))
+    pids = {}
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            if (
+                getattr(local, "role", None) == "first"
+                and "FROM projects" in query
+                and "FOR UPDATE" in query
+                and not locked.is_set()
+            ):
+                locked.set()
+                assert release.wait(10), "first revocation was not released"
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            role = getattr(local, "role", None)
+            if role:
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+                pids[role] = conn.info.backend_pid
+                if role == "second":
+                    second_started.set()
+            yield PausedConnection(conn)
+
+    def revoke(role, target_id):
+        local.role = role
+        return PlatformMemberStore(api.db).revoke(target_id, actor_tenant_id=root_id)
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first_result = pool.submit(revoke, "first", first_id)
+        try:
+            assert locked.wait(5), "first revocation did not lock a project"
+            second_result = pool.submit(revoke, "second", second_id)
+            assert second_started.wait(5)
+            deadline = time.monotonic() + 5
+            while True:
+                with transaction() as conn:
+                    blockers = conn.execute(
+                        "SELECT pg_blocking_pids(%s) AS pids", (pids["second"],)
+                    ).fetchone()["pids"]
+                if pids["first"] in blockers:
+                    break
+                assert time.monotonic() < deadline, "second revocation did not wait"
+                time.sleep(0.01)
+        finally:
+            release.set()
+        assert first_result.result(timeout=10) is True
+        assert second_result.result(timeout=10) is True
+
+    assert members.members(low.id) == []
+    assert members.members(high.id) == []
+
+
 @pytest.mark.parametrize("boundary", ["registration-check", "tenant-upsert"])
 def test_sign_in_past_registration_check_preserves_revocation(
     api, monkeypatch, boundary

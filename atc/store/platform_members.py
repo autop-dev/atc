@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -108,8 +107,7 @@ class PlatformMemberStore:
         if target_id is None or actor_id is None:
             raise NotFound("identity does not exist")
         with self.db.transaction() as conn:
-            # Lock order is tenant, then workspaces in one global order across
-            # both membership and Viewer cleanup. NO KEY UPDATE,
+            # Lock order is tenant, then each project/workspace. NO KEY UPDATE,
             # not UPDATE: it still serializes with grants, sessions, Viewer
             # changes and approval (they take the same mode on this row first),
             # but it does not conflict with the FOR KEY SHARE that every
@@ -154,34 +152,38 @@ class PlatformMemberStore:
                 """,
                 (target_id,),
             ).fetchall()
-            # The tenant lock prevents new grants while these sets are read.
-            # Separate sorted passes can still lock X then Y for one account
-            # and Y then X for another with the opposite kinds of access.
-            projects_by_workspace = defaultdict(list)
+            # The tenant lock keeps both sets stable (grants take it first).
+            # Lock every affected project, then every affected workspace,
+            # each in id order, before either cleanup: membership cleanup
+            # locks (project, workspace) and Viewer cleanup a workspace, so
+            # two revocations crossing workspaces (A a member in X and Viewer
+            # in Y, B the reverse) otherwise took X and Y in opposite orders.
+            # A grant locks one project then its workspace, which fits.
+            self._lock_in_order(
+                conn, "projects", {str(m["project_id"]) for m in memberships}
+            )
+            self._lock_in_order(
+                conn,
+                "workspaces",
+                {str(m["workspace_id"]) for m in memberships}
+                | {str(v["workspace_id"]) for v in viewers},
+            )
             for membership in memberships:
-                projects_by_workspace[str(membership["workspace_id"])].append(
-                    str(membership["project_id"])
+                ProjectMemberStore(self.db, str(membership["workspace_id"])).revoke_in(
+                    conn,
+                    str(membership["project_id"]),
+                    target_id,
+                    actor_tenant_id=actor_id,
                 )
-            viewers_by_workspace = {str(v["workspace_id"]): v for v in viewers}
-            for workspace_id in sorted(
-                projects_by_workspace.keys() | viewers_by_workspace.keys()
-            ):
-                for project_id in projects_by_workspace.get(workspace_id, []):
-                    ProjectMemberStore(self.db, workspace_id).revoke_in(
-                        conn,
-                        project_id,
-                        target_id,
-                        actor_tenant_id=actor_id,
-                    )
-                if viewer := viewers_by_workspace.get(workspace_id):
-                    WorkspaceAccessStore(self.db).revoke_viewer_in(
-                        conn,
-                        workspace_id,
-                        target_id,
-                        owner_github_user_id=int(viewer["github_user_id"]),
-                        operator=actor_id,
-                        reason="platform access revoked",
-                    )
+            for viewer in viewers:
+                WorkspaceAccessStore(self.db).revoke_viewer_in(
+                    conn,
+                    str(viewer["workspace_id"]),
+                    target_id,
+                    owner_github_user_id=int(viewer["github_user_id"]),
+                    operator=actor_id,
+                    reason="platform access revoked",
+                )
 
             conn.execute(
                 "DELETE FROM waitlist_admissions WHERE tenant_id = %s",
@@ -208,6 +210,18 @@ class PlatformMemberStore:
             )
             _audit(conn, _REVOKED, actor_id, target_id, previous, "pending")
         return True
+
+    @staticmethod
+    def _lock_in_order(conn: Any, table: str, ids: set[str]) -> None:
+        """Row-lock `ids` in ascending id order (LockRows runs above the sort),
+        in the mode the cleanup statements take on the same rows."""
+        if not ids:
+            return
+        assert table in ("projects", "workspaces")
+        conn.execute(
+            f"SELECT 1 FROM {table} WHERE id = ANY(%s::uuid[]) ORDER BY id FOR UPDATE",
+            (sorted(ids),),
+        ).fetchall()
 
     @staticmethod
     def _change_allowed(target_id: str, actor_id: str, target: Any) -> None:

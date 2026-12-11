@@ -22,6 +22,11 @@ commit with all grants removed and exactly one audit per transition. Both
 starting accounts are covered, including reapproval without restored access.
 PostgreSQL execution remains reserved for the declared CI gate.
 
+Superseded the same day: the merged loop still crossed on projects within one
+workspace, so revocation now pre-locks all its projects, then all its
+workspaces (see "Lock tenants with NO KEY UPDATE, not UPDATE" below). The
+two-connection regressions above are kept and pass under that order.
+
 ## Issue #25 — serialize member runner detach with revocation
 
 ### 2026-12-12 — Lock the detach audit actor before the project
@@ -56,6 +61,17 @@ class goes away, including two admins revoking each other at once. Revocation's 
 upgrades. Rejected: keeping `FOR UPDATE` and reordering each path to take
 the tenant first, because every new audit or foreign-key insert under a
 project lock would have reopened the deadlock.
+
+Revocation's cleanup then locks every affected project and then every affected
+workspace, each in id order, before revoking memberships and Viewer grants.
+Locking them per cleanup loop let two revocations crossing workspaces
+(A a member in X and Viewer in Y, B the reverse) take X and Y in opposite
+orders. The global order is tenant, then projects, then workspaces. A grant
+takes one project and then its workspace, and a Viewer change takes one
+workspace, so neither can form a cycle with it. Rejected: one merged loop
+sorted by workspace, because the membership statement locks a project before
+its workspace and two revocations in one workspace could still cross on
+projects.
 
 ### 2026-12-12 — Recheck access under the tenant lock
 
