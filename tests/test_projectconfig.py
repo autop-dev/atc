@@ -429,7 +429,7 @@ def test_root_flow_profiles_route_agent_flows_and_pre_review():
     assert res.purpose_config(cfg, "implement")[1] == ""
 
 
-@pytest.mark.parametrize("effort", ["ultra", "extreme", 7])
+@pytest.mark.parametrize("effort", ["ultra", "extreme", 7, None])
 def test_pre_review_effort_rejects_unknown_values(effort):
     raw = {
         "agents": {

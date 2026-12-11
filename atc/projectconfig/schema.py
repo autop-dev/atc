@@ -302,7 +302,7 @@ def agents_to_llm(
         for flow, layer in raw_flows.items()
     }
     pre_review = raw_flows.get("pre_review")
-    if isinstance(pre_review, dict) and pre_review.get("effort") is not None:
+    if isinstance(pre_review, dict) and "effort" in pre_review:
         block["flows"]["pre_review"][PRE_REVIEW_EFFORT_MARKER] = True
     return (
         block,
@@ -457,13 +457,9 @@ def validate_llm(
                         f"{provider!r}; ignored"
                     )
         effort = layer.get("effort")
-        if (
-            layer.get(PRE_REVIEW_EFFORT_MARKER)
-            and effort is not None
-            and (
-                not isinstance(effort, str)
-                or effort.strip().lower() not in PRE_REVIEW_EFFORTS
-            )
+        if layer.get(PRE_REVIEW_EFFORT_MARKER) and (
+            not isinstance(effort, str)
+            or effort.strip().lower() not in PRE_REVIEW_EFFORTS
         ):
             problems.append(
                 f"{scope} agents.{where} effort {effort!r} must be one of "

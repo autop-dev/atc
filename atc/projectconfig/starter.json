@@ -231,7 +231,7 @@
         "backend": null,
         "model": "sonnet",
         "thinking": "none",
-        "effort": null,
+        "effort": "high",
         "extra_args": [],
         "budget": {
           "turns": 8

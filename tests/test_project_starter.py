@@ -56,6 +56,7 @@ def test_starter_covers_settings_and_flows_with_a_five_minute_cadence():
         "name": "autop-coder[bot]",
         "email": "123+autop-coder[bot]@users.noreply.github.com",
     }
+    assert raw["agents"]["flows"]["pre_review"]["effort"] == "high"
     assert resolve.pre_review_route(cfg)[0].model == "sonnet"
     assert resolve.purpose_config(cfg, "issue_authoring")[1] == ""
 
