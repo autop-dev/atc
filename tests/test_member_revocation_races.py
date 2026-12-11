@@ -94,6 +94,11 @@ def test_grant_and_revoke_serialize_tenant_before_project(
         def __init__(self, conn):
             self.conn = conn
 
+        def __getattr__(self, name):
+            # Store code also uses transaction() (savepoints) and info; only
+            # execute() is intercepted to pause at the lock under test.
+            return getattr(self.conn, name)
+
         def execute(self, query, params=None):
             result = self.conn.execute(query, params)
             if (
@@ -185,6 +190,11 @@ def test_attachment_first_then_revocation_completes_and_detaches(
     class PausedConnection:
         def __init__(self, conn):
             self.conn = conn
+
+        def __getattr__(self, name):
+            # Store code also uses transaction() (savepoints) and info; only
+            # execute() is intercepted to pause at the lock under test.
+            return getattr(self.conn, name)
 
         def execute(self, query, params=None):
             result = self.conn.execute(query, params)
