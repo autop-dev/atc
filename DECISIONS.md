@@ -3075,3 +3075,21 @@ miss future pre-review failures and duplicate runner semantics; changing the
 runner protocol, because the plane already receives the public note; and
 changing the verdict-cap comment, which is existing reviewer workflow outside
 this issue.
+
+
+## Issue #43 — publish bounded policy refusals
+
+### 2026-12-12 — Revalidate timeout notices without unreadable target policy
+
+Only the current revision's canonical `policy_unavailable` refusal may skip
+GitHub target-policy reads at publication. It still requires live project and
+repository coverage, author write access, and an unchanged source. This path
+grants no work capabilities. Rejected: accepting any unavailable guard result,
+which could publish after source or access verification failed; and rerunning
+all target-policy reads for the notice, which repeats the failure it reports
+and leaves the thread silent (FR-003).
+
+Treat `implementation_hold.UNKNOWN` as unavailable in the unified comment
+guard, retaining the helper's fail-closed result for its other callers. This
+preserves bounded retries for dependency-read failures, including 404 (FR-005),
+instead of presenting an unverified hold as a confirmed policy refusal.

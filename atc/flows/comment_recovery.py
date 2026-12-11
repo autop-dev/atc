@@ -129,6 +129,7 @@ def _validation(
     step=None,
     *,
     enforce_action: bool = True,
+    notice_only: bool = False,
 ):
     if step is None and request.get("steps"):
         step = request["steps"][-1]
@@ -164,6 +165,7 @@ def _validation(
         else None,
         expected_head=expected_head,
         expected_review_target=expected_target,
+        notice_only=notice_only,
     )
 
 
@@ -270,7 +272,14 @@ def authorize_request(
         completed = observed.state == "succeeded"
         if completed and observed.evidence.get("outcome") == "published":
             step = {**step, "target_head": observed.evidence["head"]}
-    result = _validation(svc, project, request, step, enforce_action=False)
+    result = _validation(
+        svc,
+        project,
+        request,
+        step,
+        enforce_action=False,
+        notice_only=refusal_notice and request.get("reason") == "policy_unavailable",
+    )
     if result.reason in UNKNOWN:
         raise GitHubUnavailable(503, "comment request authority")
     # The canonical refusal notice reports exactly the live refusal: it may

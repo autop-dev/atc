@@ -246,8 +246,9 @@ def validate(
     template: str | None = None,
     expected_head: str | None = None,
     expected_review_target: int | None = None,
+    notice_only: bool = False,
 ) -> GuardResult:
-    """Re-read live authority and policy; unknown state always refuses."""
+    """Re-read authority; a timeout notice needs no target policy or work grant."""
     if template is not None and template not in TEMPLATES:
         return _refused(source, "unsupported_request")
     if template == "review_fix_review" and source.target_kind != "pr":
@@ -268,6 +269,11 @@ def validate(
             raise
         if not _source_is_current(source, found_source):
             return _refused(source, "source_changed", superseded=True)
+        if notice_only:
+            # Only the canonical policy-unavailable refusal uses this path.
+            # Source identity, write access and project coverage still apply;
+            # no work capability is granted when target policy is unreadable.
+            return GuardResult(source=source)
 
         target = issues.issue(svc.github, reads.token, reads.repo, source.number)
         is_pr = "pull_request" in target
@@ -276,6 +282,8 @@ def validate(
         held = implementation_hold.check(
             svc.github, reads.token_for_repo, reads.repo, source.number
         )
+        if held == implementation_hold.UNKNOWN:
+            return _refused(source, "policy_unavailable")
         if held:
             # Direct role mentions deliberately remain available on a PR held
             # by `needs-human` (D94). Keep that case distinguishable for the

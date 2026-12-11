@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from atc import actions
@@ -17,7 +18,7 @@ from atc.flows import (
     comment_replies,
     comment_review,
 )
-from atc.github import issues
+from atc.github import issues, pulls, reads
 from atc.github.client import GitHubUnavailable
 from atc.store import actions as outbox
 from atc.store.comment_requests import CommentRequestStore
@@ -104,7 +105,10 @@ def _request(
     (
         "current",
         "edited",
+        "deleted",
         "revoked",
+        "source_unavailable",
+        "access_unavailable",
         "stale_revision",
         "missing_revision",
         "superseded",
@@ -113,16 +117,21 @@ def _request(
         "work_action",
     ),
 )
-def test_refusal_reply_publication(api, recovered, boundary):
+@pytest.mark.parametrize("reason", ["unsupported", "policy_unavailable"])
+def test_refusal_reply_publication(api, recovered, monkeypatch, boundary, reason):
     """FR-008/FR-010: only a current canonical refusal may publish after refusal."""
     world, _project = recovered
     store, request = _request(api, recovered, state="refused")
     api.db.execute(
-        "UPDATE comment_requests SET reason = 'unsupported' WHERE id = %s",
-        (request["id"],),
+        "UPDATE comment_requests SET reason = %s WHERE id = %s",
+        (reason, request["id"]),
     )
+    if reason == "policy_unavailable":
+        monkeypatch.setattr(
+            api.fake, "_dependencies", lambda *_args: httpx.Response(404)
+        )
     request = store.get(str(request["id"]))
-    reply = comment_replies.refusal(request, "unsupported")
+    reply = comment_replies.refusal(request, reason)
     payload = {
         **reply.payload,
         "request_id": str(request["id"]),
@@ -131,8 +140,19 @@ def test_refusal_reply_publication(api, recovered, boundary):
     kind = reply.kind
     if boundary == "edited":
         api.fake.issue_comment_by_id[(APP["full_name"], 801)]["body"] = "@autop edited"
+    elif boundary == "deleted":
+        del api.fake.issue_comment_by_id[(APP["full_name"], 801)]
     elif boundary == "revoked":
         api.fake.permissions[(APP["full_name"], "bob")] = "read"
+    elif boundary in {"source_unavailable", "access_unavailable"}:
+
+        def unavailable(*_args, **_kwargs):
+            raise GitHubUnavailable(503, "authority unavailable")
+
+        if boundary == "source_unavailable":
+            monkeypatch.setattr(pulls, "issue_comment", unavailable)
+        else:
+            monkeypatch.setattr(reads, "has_write_access", unavailable)
     elif boundary == "stale_revision":
         payload["request_revision"] -= 1
     elif boundary == "missing_revision":
@@ -170,9 +190,14 @@ def test_refusal_reply_publication(api, recovered, boundary):
         assert result == "done"
         (posted,) = api.fake.comments[(APP["full_name"], 7)]
         assert posted["body"] == reply.payload["body"]
-        assert "does not support" in posted["body"]
+        if reason == "unsupported":
+            assert "does not support" in posted["body"]
     else:
-        assert result == "failed"
+        assert result == (
+            "pending"
+            if boundary in {"source_unavailable", "access_unavailable"}
+            else "failed"
+        )
         assert api.fake.writes == []
     assert store.get(str(request["id"]))["steps"] == []
     with api.db.transaction() as conn:
@@ -458,7 +483,10 @@ def test_unified_recovery_unknown(api, recovered):
     assert len(api.fake.comments[(APP["full_name"], 7)]) == 1
 
 
-def test_unavailable_validation_defers_silently_within_bound(api, recovered):
+@pytest.mark.parametrize("failure", ["outage", "dependencies_404"])
+def test_unavailable_validation_defers_silently_within_bound(
+    api, recovered, monkeypatch, failure
+):
     _world, _project = recovered
     store, request = _request(api, recovered)
     api.db.execute(
@@ -467,7 +495,12 @@ def test_unavailable_validation_defers_silently_within_bound(api, recovered):
     )
     assert comment_recovery.recover_due(api.app.state.services) == 1
     (advance,) = outbox.claim_due(api.db)
-    api.fake.down = True
+    if failure == "outage":
+        api.fake.down = True
+    else:
+        monkeypatch.setattr(
+            api.fake, "_dependencies", lambda *_args: httpx.Response(404)
+        )
 
     assert actions.execute(api.app.state.services, advance) == "pending"
 
@@ -492,15 +525,23 @@ def test_unavailable_validation_defers_silently_within_bound(api, recovered):
         )
 
 
-def test_unavailable_validation_refuses_once_after_bound(api, recovered):
-    _world, _project = recovered
-    store, request = _request(api, recovered)
+@pytest.mark.parametrize("target_kind", ["issue", "pr"])
+@pytest.mark.parametrize("status", [403, 404, 503])
+def test_unavailable_validation_refuses_once_after_bound(
+    api, recovered, monkeypatch, target_kind, status
+):
+    world, _project = recovered
+    if target_kind == "pr":
+        api.fake.add_pull(APP["full_name"], 7, sha=SHA)
+    store, request = _request(api, recovered, target_kind=target_kind)
     api.db.execute(
         "UPDATE comment_requests SET created_at = "
         "CURRENT_TIMESTAMP - INTERVAL '30 minutes' WHERE id = %s",
         (request["id"],),
     )
-    api.fake.down = True
+    monkeypatch.setattr(
+        api.fake, "_dependencies", lambda *_args: httpx.Response(status)
+    )
 
     assert _advance(api, store, request["id"]) == {"state": "refused"}
 
@@ -520,9 +561,20 @@ def test_unavailable_validation_refuses_once_after_bound(api, recovered):
             (str(request["id"]),),
         ).fetchone()["n"]
     assert replies == 1
+    assert current["next_check_at"] is None
+    world.run_actions()
+    (posted,) = api.fake.comments[(APP["full_name"], 7)]
+    assert (
+        posted["body"]
+        == comment_replies.refusal(current, "policy_unavailable").payload["body"]
+    )
 
     assert _advance(api, store, request["id"]) == {"state": "stale"}
+    assert comment_recovery.recover_due(api.app.state.services) == 0
+    world.run_actions()
+    assert len(api.fake.comments[(APP["full_name"], 7)]) == 1
     with api.db.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"] == 0
         actions_after = conn.execute(
             "SELECT count(*) AS n FROM plane_actions"
         ).fetchone()["n"]

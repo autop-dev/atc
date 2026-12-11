@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import dataclasses
 
+import httpx
 import pytest
 
 from atc.flows import (
@@ -198,6 +199,38 @@ def test_deleted_source_is_superseded(guarded, api):
     )
 
 
+@pytest.mark.parametrize("pr", [False, True])
+@pytest.mark.parametrize("status", [403, 404, 503])
+def test_unreadable_dependencies_are_policy_unavailable(
+    guarded, api, monkeypatch, pr, status
+):
+    _world, project = guarded
+    if pr:
+        api.fake.add_pull(APP["full_name"], 12, sha=SHA)
+    else:
+        api.fake.issues[(APP["full_name"], 12)] = {
+            "number": 12,
+            "state": "open",
+            "labels": [],
+        }
+    invocation = _invocation(api, number=12, pr=pr)
+    monkeypatch.setattr(
+        api.fake, "_dependencies", lambda *_args: httpx.Response(status)
+    )
+
+    result = _validate(api, project, invocation, template="code")
+
+    assert (result.permitted_actions, result.superseded, result.reason) == (
+        (),
+        False,
+        "policy_unavailable",
+    )
+    assert (
+        "GET",
+        "/repos/acme/app/issues/12/dependencies/blocked_by",
+    ) in api.fake.requests
+
+
 def test_comment_policy_refusal(guarded, api, monkeypatch):
     """S3.2/FR-005/FR-007: every uncertain or held decision fails closed."""
     world, project = guarded
@@ -232,7 +265,7 @@ def test_comment_policy_refusal(guarded, api, monkeypatch):
         lambda *_args, **_kwargs: implementation_hold.UNKNOWN,
     )
     unreadable = _validate(api, project, invocation, template="code")
-    assert (_authorized(unreadable), unreadable.reason) == (False, "policy_hold")
+    assert (_authorized(unreadable), unreadable.reason) == (False, "policy_unavailable")
 
     # Concurrent revocations remain read-only and never expose tenant internals.
     api.fake.permissions[(APP["full_name"], "bob")] = "none"
