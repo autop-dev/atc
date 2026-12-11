@@ -195,7 +195,7 @@ class ProjectMemberStore:
                 if login is not None
                 else conn.execute(
                     "SELECT id, github_user_id, access_level FROM tenants "
-                    "WHERE id = %s FOR UPDATE",
+                    "WHERE id = %s FOR NO KEY UPDATE",
                     (target_tenant_id,),
                 ).fetchone()
             )
@@ -310,7 +310,7 @@ class ProjectMemberStore:
             SELECT id, github_user_id, access_level FROM tenants
              WHERE lower(login) = lower(%s)
              ORDER BY id LIMIT 2
-               FOR UPDATE
+               FOR NO KEY UPDATE
             """,
             (login,),
         ).fetchall()

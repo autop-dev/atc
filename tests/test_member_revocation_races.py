@@ -16,6 +16,7 @@ from atc.store.admissions import AdmissionStore
 from atc.store.platform_members import PlatformMemberStore
 from atc.store.project_members import ProjectMemberStore
 from atc.store.project_runners import ProjectRunnerStore
+from atc.store.records import PROTECTED_ADMIN_GITHUB_USER_ID
 from atc.store.runners import RunnerStore
 from atc.store.workspace_access import WorkspaceAccessStore
 from tests.conftest import requires_db
@@ -105,7 +106,7 @@ def test_grant_and_revoke_serialize_tenant_before_project(
             if (
                 getattr(local, "role", None) == "first"
                 and "FROM tenants" in query
-                and "FOR UPDATE" in query
+                and "FOR NO KEY UPDATE" in query
                 and not locked.is_set()
             ):
                 locked.set()
@@ -172,10 +173,15 @@ def test_grant_and_revoke_serialize_tenant_before_project(
     assert members.members(project.id) == []
 
 
+@pytest.mark.parametrize("operation", ["attach", "detach"])
 @pytest.mark.parametrize("revocation", ["project", "platform"])
-def test_attachment_first_then_revocation_completes_and_detaches(
-    api, monkeypatch, revocation
+def test_runner_change_first_then_revocation_completes(
+    api, monkeypatch, revocation, operation
 ):
+    """A runner attach or detach holds the project lock, then inserts rows
+    (attached_by, audit) whose foreign key share-locks the member's tenant.
+    Revocation holds that tenant and waits for the project: with a tenant
+    lock that conflicted with KEY SHARE, PostgreSQL aborted one of them."""
     admin, target, project = _world(api)
     actor_id = admin.me["tenant"]["id"]
     target_id = target.me["tenant"]["id"]
@@ -183,6 +189,11 @@ def test_attachment_first_then_revocation_completes_and_detaches(
     assert members.grant(project.id, target_id, actor_tenant_id=actor_id)
     source = _runner(api.db, target.workspace_id, "member-runner", registered=False)
     runners = ProjectRunnerStore(api.db, admin.workspace_id)
+    attached = None
+    if operation == "detach":
+        attached = runners.attach(
+            project.id, target.workspace_id, source.id, actor_tenant_id=target_id
+        )
     transaction = api.db.transaction
     local = threading.local()
     locked, revoke_started, release = (threading.Event() for _ in range(3))
@@ -200,13 +211,13 @@ def test_attachment_first_then_revocation_completes_and_detaches(
         def execute(self, query, params=None):
             result = self.conn.execute(query, params)
             if (
-                getattr(local, "role", None) == "attach"
+                getattr(local, "role", None) == "change"
                 and "FROM projects" in query
                 and "FOR UPDATE" in query
                 and not locked.is_set()
             ):
                 locked.set()
-                assert release.wait(10), "attachment was not released"
+                assert release.wait(10), "runner change was not released"
             return result
 
     @contextlib.contextmanager
@@ -220,8 +231,10 @@ def test_attachment_first_then_revocation_completes_and_detaches(
                     revoke_started.set()
             yield PausedConnection(conn)
 
-    def attach():
-        local.role = "attach"
+    def change():
+        local.role = "change"
+        if operation == "detach":
+            return runners.detach(project.id, source.id, actor_tenant_id=target_id)
         return runners.attach(
             project.id, target.workspace_id, source.id, actor_tenant_id=target_id
         )
@@ -236,9 +249,9 @@ def test_attachment_first_then_revocation_completes_and_detaches(
 
     monkeypatch.setattr(api.db, "transaction", controlled_transaction)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        attachment = pool.submit(attach)
+        runner_change = pool.submit(change)
         try:
-            assert locked.wait(5), "attachment did not lock the project"
+            assert locked.wait(5), "runner change did not lock the project"
             revocation_result = pool.submit(revoke)
             assert revoke_started.wait(5)
             deadline = time.monotonic() + 5
@@ -247,14 +260,18 @@ def test_attachment_first_then_revocation_completes_and_detaches(
                     blockers = conn.execute(
                         "SELECT pg_blocking_pids(%s) AS pids", (pids["revoke"],)
                     ).fetchone()["pids"]
-                if pids["attach"] in blockers:
+                if pids["change"] in blockers:
                     break
                 assert time.monotonic() < deadline, "revocation did not wait"
                 time.sleep(0.01)
         finally:
             release.set()
-        attached = attachment.result(timeout=10)
-        assert attached.created
+        changed = runner_change.result(timeout=10)
+        if operation == "attach":
+            attached = changed
+            assert attached.created
+        else:
+            assert changed is True
         assert revocation_result.result(timeout=10)
 
     assert members.members(project.id) == []
@@ -304,12 +321,16 @@ def test_member_detach_and_platform_revocation_complete(api, monkeypatch, first)
         def execute(self, query, params=None):
             result = self.conn.execute(query, params)
             # Pause detach with its project locked, or revoke with its tenant
-            # locked. The old project-first detach deadlocks in either order.
-            table = "projects" if first == "detach" else "tenants"
+            # locked. With FOR UPDATE on the tenant either order deadlocked.
+            table, mode = (
+                ("projects", "FOR UPDATE")
+                if first == "detach"
+                else ("tenants", "FOR NO KEY UPDATE")
+            )
             if (
                 getattr(local, "role", None) == "first"
                 and f"FROM {table}" in query
-                and "FOR UPDATE" in query
+                and mode in query
                 and not locked.is_set()
             ):
                 locked.set()
@@ -344,13 +365,21 @@ def test_member_detach_and_platform_revocation_complete(api, monkeypatch, first)
                 run, "second", "revoke" if first == "detach" else "detach"
             )
             assert second_started.wait(5)
+            if first == "revoke":
+                # Detach's foreign-key share lock never waits on revocation's
+                # NO KEY UPDATE: it commits while revocation still holds the
+                # tenant, and revocation then has nothing left to detach.
+                assert second_result.result(timeout=5) is True
+                return_early = True
+            else:
+                return_early = False
             deadline = time.monotonic() + 5
             while True:
                 with transaction() as conn:
                     blockers = conn.execute(
                         "SELECT pg_blocking_pids(%s) AS pids", (pids["second"],)
                     ).fetchone()["pids"]
-                if pids["first"] in blockers:
+                if return_early or pids["first"] in blockers:
                     break
                 assert time.monotonic() < deadline, "second operation did not wait"
                 time.sleep(0.01)
@@ -358,7 +387,7 @@ def test_member_detach_and_platform_revocation_complete(api, monkeypatch, first)
             release.set()
         results = (first_result.result(timeout=10), second_result.result(timeout=10))
 
-    assert results == (True, first == "detach")
+    assert results == (True, True)
     assert IdentityStore(api.db).tenant(target_id).access_level == "pending"
     assert members.members(project.id) == []
     with pytest.raises(NotFound):
@@ -376,11 +405,81 @@ def test_member_detach_and_platform_revocation_complete(api, monkeypatch, first)
         "project.member.revoked",
         "platform.access.revoked",
     ]
-    assert str(audits[0]["tenant_id"]) == (target_id if first == "detach" else actor_id)
+    # The member's own detach always ran, so it is the detach audit's actor.
+    assert str(audits[0]["tenant_id"]) == target_id
     AdmissionStore(api.db).admit(801, admin_tenant_id=actor_id)
     assert members.members(project.id) == []
     assert (
         runners.serving(project.id, viewer_tenant_id=actor_id, online_window=60) == []
+    )
+
+
+def test_two_admins_revoking_each_other_both_complete(api, monkeypatch):
+    """Each revocation locks its own target, then writes an audit row whose
+    foreign key share-locks its actor: the other revocation's target. With a
+    tenant lock that conflicted with KEY SHARE, that cycle deadlocked."""
+    admin, target, _ = _world(api)
+    root_id = admin.me["tenant"]["id"]
+    other = _user(api, "other", 802)
+    _pending(api, 802, "other")
+    assert admin.post(f"{MEMBERS}/pending/802/approve").status_code == 200
+    first_id = target.me["tenant"]["id"]
+    second_id = other.me["tenant"]["id"]
+    platform = PlatformMemberStore(api.db)
+    for tenant_id in (first_id, second_id):
+        assert platform.set_level(tenant_id, "admin", actor_tenant_id=root_id)
+    transaction = api.db.transaction
+    local = threading.local()
+    both_locked = threading.Barrier(2, timeout=5)
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            if (
+                getattr(local, "paused", None) is False
+                and "FROM tenants" in query
+                and "FOR NO KEY UPDATE" in query
+            ):
+                # Both revocations hold their own target before either
+                # writes the audit row that references the other's.
+                local.paused = True
+                both_locked.wait()
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            if getattr(local, "paused", None) is False:
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+            yield PausedConnection(conn)
+
+    def revoke(target_id, actor_id):
+        local.paused = False
+        return platform.revoke(target_id, actor_tenant_id=actor_id)
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            pool.submit(revoke, first_id, second_id),
+            pool.submit(revoke, second_id, first_id),
+        ]
+        assert [result.result(timeout=15) for result in results] == [True, True]
+
+    identity = IdentityStore(api.db)
+    assert identity.tenant(first_id).access_level == "pending"
+    assert identity.tenant(second_id).access_level == "pending"
+    with transaction() as conn:
+        audits = conn.execute(
+            "SELECT tenant_id FROM audit_log WHERE action = 'platform.access.revoked'"
+        ).fetchall()
+    assert sorted(str(row["tenant_id"]) for row in audits) == sorted(
+        [first_id, second_id]
     )
 
 
@@ -480,7 +579,7 @@ def test_session_and_viewer_writes_serialize_with_revocation(
         return access.grant_viewer(
             admin.workspace_id,
             target_id,
-            owner_github_user_id=admin.me["tenant"]["github_user_id"],
+            owner_github_user_id=PROTECTED_ADMIN_GITHUB_USER_ID,
             operator="test-admin",
             reason="review regression",
         )
@@ -505,7 +604,7 @@ def test_session_and_viewer_writes_serialize_with_revocation(
             if (
                 getattr(local, "role", None) == "first"
                 and "FROM tenants" in query
-                and "FOR UPDATE" in query
+                and "FOR NO KEY UPDATE" in query
                 and not locked.is_set()
             ):
                 locked.set()

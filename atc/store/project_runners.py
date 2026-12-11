@@ -62,8 +62,10 @@ class ProjectRunnerStore:
         ):
             raise NotFound("project or runner does not exist")
         with self.db.transaction() as conn:
-            # Take attached_by's foreign-key lock before the project lock,
-            # matching membership/platform revocation's tenant-first order.
+            # Take attached_by's foreign-key lock before the project lock, in
+            # revocation's tenant-first order. Revocation's NO KEY UPDATE does
+            # not conflict with KEY SHARE, so this is defence in depth, not
+            # the deadlock fix (see PlatformMemberStore.revoke).
             actor = conn.execute(
                 "SELECT 1 FROM tenants WHERE id = %s FOR KEY SHARE",
                 (actor_tenant_id,),
@@ -142,7 +144,8 @@ class ProjectRunnerStore:
             raise NotFound("project or runner does not exist")
         with self.db.transaction() as conn:
             # Take the audit actor's foreign-key lock before the project lock,
-            # matching membership/platform revocation's tenant-first order.
+            # in revocation's tenant-first order. Defence in depth, as in
+            # attach: revocation's NO KEY UPDATE does not block KEY SHARE.
             actor = conn.execute(
                 "SELECT 1 FROM tenants WHERE id = %s FOR KEY SHARE",
                 (actor_tenant_id,),

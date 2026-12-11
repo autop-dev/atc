@@ -78,7 +78,7 @@ class AdmissionStore:
             # Match sign-in and revocation: tenant first, then waitlist. The
             # first read only supplies registration details; recheck under lock.
             row = conn.execute(
-                "SELECT * FROM tenants WHERE github_user_id = %s FOR UPDATE",
+                "SELECT * FROM tenants WHERE github_user_id = %s FOR NO KEY UPDATE",
                 (github_user_id,),
             ).fetchone()
             waiting = conn.execute(

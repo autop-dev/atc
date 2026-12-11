@@ -259,7 +259,7 @@ class WorkspaceAccessStore:
             # Match platform revocation's tenant-before-workspace lock order.
             target = conn.execute(
                 "SELECT github_user_id, access_level FROM tenants "
-                "WHERE id = %s FOR UPDATE",
+                "WHERE id = %s FOR NO KEY UPDATE",
                 (target_tenant_id,),
             ).fetchone()
             if target is None:

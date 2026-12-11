@@ -85,7 +85,7 @@ class PlatformMemberStore:
             raise Rejected("access_level must be member or admin")
         with self.db.transaction() as conn:
             target = conn.execute(
-                "SELECT * FROM tenants WHERE id = %s FOR UPDATE", (target_id,)
+                "SELECT * FROM tenants WHERE id = %s FOR NO KEY UPDATE", (target_id,)
             ).fetchone()
             if target is None or target["access_level"] == "pending":
                 raise NotFound("identity does not exist")
@@ -107,8 +107,16 @@ class PlatformMemberStore:
         if target_id is None or actor_id is None:
             raise NotFound("identity does not exist")
         with self.db.transaction() as conn:
+            # Lock order is tenant, then each project/workspace. NO KEY UPDATE,
+            # not UPDATE: it still serializes with grants, sessions, Viewer
+            # changes and approval (they take the same mode on this row first),
+            # but it does not conflict with the FOR KEY SHARE that every
+            # foreign-key insert referencing this tenant takes. A transaction
+            # that already holds one of those project locks (runner attach or
+            # detach, an audit row naming this tenant, another admin revoking
+            # us) can therefore finish instead of deadlocking against us.
             target = conn.execute(
-                "SELECT * FROM tenants WHERE id = %s FOR UPDATE",
+                "SELECT * FROM tenants WHERE id = %s FOR NO KEY UPDATE",
                 (target_id,),
             ).fetchone()
             if target is None:

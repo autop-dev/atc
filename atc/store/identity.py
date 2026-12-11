@@ -215,7 +215,7 @@ class IdentityStore:
         """Issue a session only while the tenant is approved, fencing revocation."""
         with self.db.transaction() as conn:
             tenant = conn.execute(
-                "SELECT access_level FROM tenants WHERE id = %s FOR UPDATE",
+                "SELECT access_level FROM tenants WHERE id = %s FOR NO KEY UPDATE",
                 (tenant_id,),
             ).fetchone()
             if tenant is None or tenant["access_level"] == "pending":

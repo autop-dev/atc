@@ -20,6 +20,24 @@ PostgreSQL execution remains reserved for the declared CI gate.
 
 ## Issue #25 — serialize sessions and Viewer grants with revocation
 
+### 2026-12-12 — Lock tenants with NO KEY UPDATE, not UPDATE
+
+Every tenant row lock that serializes with platform revocation (revocation,
+level changes, project-member grants by id or login, Viewer changes, session
+creation, approval) now takes `FOR NO KEY UPDATE`. Those operations still
+exclude each other, because the mode conflicts with itself. It no longer
+conflicts with the `FOR KEY SHARE` lock that PostgreSQL takes for every
+foreign-key insert that references the tenant. Review rounds kept finding
+one more path that held a project lock and then inserted a row naming the
+member's tenant (runner attach, then runner detach's audit row), which
+deadlocked against revocation's tenant-then-project order. With the weaker
+mode a foreign-key reference can never wait on revocation, so the whole
+class goes away, including two admins revoking each other at once. Revocation's own
+`UPDATE tenants` changes no key column and takes the same mode, so it never
+upgrades. Rejected: keeping `FOR UPDATE` and reordering each path to take
+the tenant first, because every new audit or foreign-key insert under a
+project lock would have reopened the deadlock.
+
 ### 2026-12-12 — Recheck access under the tenant lock
 
 For spec 097 FR-008, session creation locks the tenant and checks its current
