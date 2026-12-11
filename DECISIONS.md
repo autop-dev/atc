@@ -3093,3 +3093,16 @@ Treat `implementation_hold.UNKNOWN` as unavailable in the unified comment
 guard, retaining the helper's fail-closed result for its other callers. This
 preserves bounded retries for dependency-read failures, including 404 (FR-005),
 instead of presenting an unverified hold as a confirmed policy refusal.
+
+### 2026-12-12 — CI repair: distinguish the PR from its worked issue
+
+The new permission-split seam fixture gave PR #12 the head `feat/issue-12`.
+The review builder correctly treats that branch as work on issue #12 and
+checks its native parent, causing the no-PR-parent-read assertion to fail.
+Use issue #7 as the worked issue of PR #12, seed its readable issue view,
+and assert that its parent is checked while the PR's parent is never read.
+Keep the exact queued-review and head-SHA assertions and the permission
+split fake unchanged. Rejected: removing the parent-read assertion or changing
+production epic routing, which would lose acceptance coverage or weaken
+existing issue-parent constraints. PostgreSQL execution remains CI-only under
+the repository gate declaration.
