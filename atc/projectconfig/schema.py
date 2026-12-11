@@ -96,6 +96,8 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "audit": {"max_turns": 60},
 }
 PROVIDER_SCOPED_KEYS = ("model", "thinking", "effort", "extra_args")
+PRE_REVIEW_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+PRE_REVIEW_EFFORT_MARKER = "_pre_review_effort"
 LLM_KEYS = frozenset(PROVIDER_SCOPED_KEYS) | {"provider", "backend", "max_turns"}
 
 
@@ -299,6 +301,10 @@ def agents_to_llm(
         )
         for flow, layer in raw_flows.items()
     }
+    pre_review = raw_flows.get("pre_review")
+    if isinstance(pre_review, dict) and "effort" in pre_review:
+        block["flows"]["pre_review"]["effort"] = pre_review["effort"]
+        block["flows"]["pre_review"][PRE_REVIEW_EFFORT_MARKER] = True
     return (
         block,
         profiles,
@@ -417,7 +423,7 @@ def validate_llm(
                 "Autop runners (they never handle a provider key, D34)"
             )
         for key in layer:
-            if key not in LLM_KEYS:
+            if key not in LLM_KEYS and key != PRE_REVIEW_EFFORT_MARKER:
                 problems.append(
                     f"{scope} agents.{where} key {key!r} is not an agent setting "
                     f"({', '.join(sorted(LLM_KEYS))}); ignored"
@@ -438,11 +444,28 @@ def validate_llm(
         if provider:
             allowed = PROVIDERS[provider]["keys"] | {"provider", "backend", "max_turns"}
             for key in layer:
-                if key in LLM_KEYS and key not in allowed:
+                if (
+                    key in LLM_KEYS
+                    and key not in allowed
+                    and not (
+                        flow == "pre_review"
+                        and key == "effort"
+                        and layer.get(PRE_REVIEW_EFFORT_MARKER)
+                    )
+                ):
                     problems.append(
                         f"{scope} agents.{where} key {key!r} not used by runtime "
                         f"{provider!r}; ignored"
                     )
+        effort = layer.get("effort")
+        if layer.get(PRE_REVIEW_EFFORT_MARKER) and (
+            not isinstance(effort, str)
+            or effort.strip().lower() not in PRE_REVIEW_EFFORTS
+        ):
+            problems.append(
+                f"{scope} agents.{where} effort {effort!r} must be one of "
+                f"{', '.join(PRE_REVIEW_EFFORTS)}; ignored"
+            )
         level = layer.get("thinking")
         if level is not None and str(level).strip().lower() not in THINKING_LEVELS:
             problems.append(

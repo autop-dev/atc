@@ -598,6 +598,9 @@ def build_pre_review_job(
         packet["pr"]["base"],
         reads.token_for_repo,
     )
+    packet["min_protocol"] = max(
+        packet.get("min_protocol", 0), protocol.PRE_REVIEW_BUILTIN
+    )
     return JobRecord(
         id=str(uuid.uuid4()),
         idempotency_key=f"pre_review:{repo_id}#{number}@{sha}",
