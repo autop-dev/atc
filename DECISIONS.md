@@ -3,6 +3,25 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #25 — order revocation cleanup across workspace access kinds
+
+### 2026-12-12 — Use one workspace order for membership and Viewer cleanup
+
+For spec 097 FR-008, read both grant sets under the target tenant lock, then
+visit their combined workspace ids in ascending order, retaining project-id
+order within each workspace. Keep the existing member and Viewer revoke paths
+and their transaction, detach and audit behavior. The tenant lock prevents
+concurrent grants from changing the cleanup sets.
+
+Rejected: separate sorted passes for memberships and Viewers, because two
+accounts with opposite access kinds in the same two workspaces still acquire
+workspace locks in opposite orders. Compatible tenant locks alone cannot
+prevent that cycle. Two-connection regressions pause after the first cleanup,
+observe the competing revocation blocked, then require both revocations to
+commit with all grants removed and exactly one audit per transition. Both
+starting accounts are covered, including reapproval without restored access.
+PostgreSQL execution remains reserved for the declared CI gate.
+
 ## Issue #25 — serialize member runner detach with revocation
 
 ### 2026-12-12 — Lock the detach audit actor before the project

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -107,7 +108,8 @@ class PlatformMemberStore:
         if target_id is None or actor_id is None:
             raise NotFound("identity does not exist")
         with self.db.transaction() as conn:
-            # Lock order is tenant, then each project/workspace. NO KEY UPDATE,
+            # Lock order is tenant, then workspaces in one global order across
+            # both membership and Viewer cleanup. NO KEY UPDATE,
             # not UPDATE: it still serializes with grants, sessions, Viewer
             # changes and approval (they take the same mode on this row first),
             # but it does not conflict with the FOR KEY SHARE that every
@@ -141,14 +143,6 @@ class PlatformMemberStore:
                 "WHERE tenant_id = %s ORDER BY workspace_id, project_id",
                 (target_id,),
             ).fetchall()
-            for membership in memberships:
-                ProjectMemberStore(self.db, str(membership["workspace_id"])).revoke_in(
-                    conn,
-                    str(membership["project_id"]),
-                    target_id,
-                    actor_tenant_id=actor_id,
-                )
-
             viewers = conn.execute(
                 """
                 SELECT v.workspace_id, owner.github_user_id
@@ -160,15 +154,34 @@ class PlatformMemberStore:
                 """,
                 (target_id,),
             ).fetchall()
-            for viewer in viewers:
-                WorkspaceAccessStore(self.db).revoke_viewer_in(
-                    conn,
-                    str(viewer["workspace_id"]),
-                    target_id,
-                    owner_github_user_id=int(viewer["github_user_id"]),
-                    operator=actor_id,
-                    reason="platform access revoked",
+            # The tenant lock prevents new grants while these sets are read.
+            # Separate sorted passes can still lock X then Y for one account
+            # and Y then X for another with the opposite kinds of access.
+            projects_by_workspace = defaultdict(list)
+            for membership in memberships:
+                projects_by_workspace[str(membership["workspace_id"])].append(
+                    str(membership["project_id"])
                 )
+            viewers_by_workspace = {str(v["workspace_id"]): v for v in viewers}
+            for workspace_id in sorted(
+                projects_by_workspace.keys() | viewers_by_workspace.keys()
+            ):
+                for project_id in projects_by_workspace.get(workspace_id, []):
+                    ProjectMemberStore(self.db, workspace_id).revoke_in(
+                        conn,
+                        project_id,
+                        target_id,
+                        actor_tenant_id=actor_id,
+                    )
+                if viewer := viewers_by_workspace.get(workspace_id):
+                    WorkspaceAccessStore(self.db).revoke_viewer_in(
+                        conn,
+                        workspace_id,
+                        target_id,
+                        owner_github_user_id=int(viewer["github_user_id"]),
+                        operator=actor_id,
+                        reason="platform access revoked",
+                    )
 
             conn.execute(
                 "DELETE FROM waitlist_admissions WHERE tenant_id = %s",
