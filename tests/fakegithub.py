@@ -130,6 +130,11 @@ class FakeGitHub(
         self.issues: dict[tuple[str, int], dict[str, Any]] = {}
         # Issue title → the status its creation answers (nothing created).
         self.issue_create_errors: dict[str, int] = {}
+        # Best-effort assignee writes: named logins can be dropped, and one
+        # issue can refuse the request without affecting its create or card.
+        self.unassignable_logins: set[str] = set()
+        self.issue_assignee_errors: dict[tuple[str, int], int] = {}
+        self.issue_assignee_non_json = False
         # (repo, ref, path) → text, or raw bytes served as they are.
         self.files: dict[tuple[str, str, str], str | bytes] = {}
         # (repo, ref, path) → the status a contents read of it answers.
@@ -692,7 +697,8 @@ class FakeGitHub(
         token = f"ghs_{installation_id}_{next(self._n)}"
         self.inst_tokens[token] = installation_id
         self.token_repositories[token] = body.get("repository_ids")
-        self.token_permissions[token] = dict(body.get("permissions") or {})
+        if "permissions" in body:
+            self.token_permissions[token] = dict(body.get("permissions") or {})
         self.minted.append({"installation_id": installation_id, **body})
         expires = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
         return httpx.Response(
@@ -872,6 +878,19 @@ class FakeGitHub(
                     "full_name": repo,
                     "default_branch": self.repo_default_branch.get(repo, "main"),
                 },
+            )
+        permissions = self.token_permissions.get(bearer or "")
+        if (
+            permissions is not None
+            and permissions.get("issues") in {"read", "write"}
+            and permissions.get("pull_requests") not in {"read", "write"}
+            and len(parts) in {6, 7}
+            and parts[4] == "issues"
+            and (repo, int(parts[5])) in self.pulls
+            and (len(parts) == 6 or parts[6] == "parent")
+        ):
+            return httpx.Response(
+                403, json={"message": "Resource not accessible by integration"}
             )
         if len(parts) == 6 and parts[4] == "issues":
             found = self.issues.get((repo, int(parts[5])))
@@ -1265,6 +1284,25 @@ class FakeGitHub(
                     if name not in have
                 ]
             response = httpx.Response(200, json=[])
+        elif parts[4] == "issues" and what == "assignees":
+            issue = self.issues.get((repo, number))
+            if issue is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            error = self.issue_assignee_errors.get((repo, number))
+            if error is not None:
+                return httpx.Response(error, json={"message": "assign failed"})
+            accepted = [
+                login
+                for login in body.get("assignees", [])
+                if str(login).casefold()
+                not in {value.casefold() for value in self.unassignable_logins}
+            ]
+            issue["assignees"] = [{"login": login} for login in accepted]
+            response = (
+                httpx.Response(201, text="not json")
+                if self.issue_assignee_non_json
+                else httpx.Response(201, json=issue)
+            )
         elif parts[4] == "pulls" and what == "requested_reviewers":
             response = httpx.Response(201, json={})
         else:

@@ -302,6 +302,7 @@
     "reviewer_rounds": 2
   },
   "question_mentions": {},
+  "issue_assignees": "filer",
   "obligatory_reviewers": {},
   "prompt_appends": {
     "issue_authoring": "",
@@ -338,6 +339,7 @@
     "agents": "Every flow is explicit. Pre-review uses Sonnet independently of Opus implementation. Replace routes with a runtime/model installed on your runner. budget.turns is the preferred spelling of max_turns. effort applies to Codex; thinking applies to Claude. profiles may hold reusable routes selected with profile.",
     "optional": "_examples are documentation, not active settings. Replace org/repo and GitHub logins before copying entries into the active sections. Empty automerge.target and null epic_finalize disable automatic merging.",
     "review_ci": "Retained for compatibility; CI gates merging, not starting automated review.",
+    "issue_assignees": "Who console-filed issues are assigned to: filer (default), [] for nobody, or up to 10 GitHub user logins; a list may include filer.",
     "git_identity": "Filled with the Coder App public bot identity when this project is created."
   },
   "_examples": {

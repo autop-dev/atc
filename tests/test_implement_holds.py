@@ -94,7 +94,7 @@ def _label(name):
 
 
 def _native(fake):
-    fake.dependencies[ISSUE] = [{"number": 9, "state": "open"}]
+    fake.dependencies[ISSUE] = [{"number": 9, "state": "open", "labels": []}]
 
 
 def _body(fake):

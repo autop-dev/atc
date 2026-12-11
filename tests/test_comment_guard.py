@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import dataclasses
 
+import httpx
 import pytest
 
 from atc.flows import (
@@ -16,6 +17,7 @@ from atc.flows import (
 )
 from atc.flows.outcomes import MAX_HUMAN_REVIEW_ATTEMPTS
 from atc.github import pulls
+from atc.github.client import GitHubError
 from atc.store.workspace import WorkspaceStore
 from tests.conftest import requires_db
 from tests.world import APP, MOVED, REVIEW_ON, SHA, World
@@ -147,6 +149,88 @@ def test_hidden_parent_refuses_the_comment_request_as_unverified(guarded, api):
     assert result.reason == "source_unavailable"
 
 
+def test_pull_request_target_skips_native_parent_read(guarded, api):
+    _world, project = guarded
+    api.fake.add_pull(APP["full_name"], 12, sha=SHA)
+    invocation = _invocation(api, number=12, source_id=604, pr=True)
+
+    result = _validate(api, project, invocation, template="review")
+
+    assert _authorized(result)
+    assert (result.review_target, result.target_head) == (12, SHA)
+    assert ("GET", "/repos/acme/app/issues/12/parent") not in api.fake.requests
+
+
+def test_non_source_404_is_policy_unavailable(guarded, api, monkeypatch):
+    _world, project = guarded
+    api.fake.add_pull(APP["full_name"], 12, sha=SHA)
+    invocation = _invocation(api, number=12, source_id=605, pr=True)
+
+    def missing_pull(*_args, **_kwargs):
+        raise GitHubError(404, "pull unavailable")
+
+    monkeypatch.setattr(pulls, "pull", missing_pull)
+
+    result = _validate(api, project, invocation, template="review")
+
+    assert (_authorized(result), result.superseded, result.reason) == (
+        False,
+        False,
+        "policy_unavailable",
+    )
+
+
+def test_deleted_source_is_superseded(guarded, api):
+    _world, project = guarded
+    api.fake.issues[(APP["full_name"], 7)] = {
+        "number": 7,
+        "state": "open",
+        "labels": [],
+    }
+    invocation = _invocation(api, source_id=606)
+    del api.fake.issue_comment_by_id[(APP["full_name"], 606)]
+
+    result = _validate(api, project, invocation, template="code")
+
+    assert (_authorized(result), result.superseded, result.reason) == (
+        False,
+        True,
+        "source_unavailable",
+    )
+
+
+@pytest.mark.parametrize("pr", [False, True])
+@pytest.mark.parametrize("status", [403, 404, 503])
+def test_unreadable_dependencies_are_policy_unavailable(
+    guarded, api, monkeypatch, pr, status
+):
+    _world, project = guarded
+    if pr:
+        api.fake.add_pull(APP["full_name"], 12, sha=SHA)
+    else:
+        api.fake.issues[(APP["full_name"], 12)] = {
+            "number": 12,
+            "state": "open",
+            "labels": [],
+        }
+    invocation = _invocation(api, number=12, pr=pr)
+    monkeypatch.setattr(
+        api.fake, "_dependencies", lambda *_args: httpx.Response(status)
+    )
+
+    result = _validate(api, project, invocation, template="code")
+
+    assert (result.permitted_actions, result.superseded, result.reason) == (
+        (),
+        False,
+        "policy_unavailable",
+    )
+    assert (
+        "GET",
+        "/repos/acme/app/issues/12/dependencies/blocked_by",
+    ) in api.fake.requests
+
+
 def test_comment_policy_refusal(guarded, api, monkeypatch):
     """S3.2/FR-005/FR-007: every uncertain or held decision fails closed."""
     world, project = guarded
@@ -181,7 +265,7 @@ def test_comment_policy_refusal(guarded, api, monkeypatch):
         lambda *_args, **_kwargs: implementation_hold.UNKNOWN,
     )
     unreadable = _validate(api, project, invocation, template="code")
-    assert (_authorized(unreadable), unreadable.reason) == (False, "policy_hold")
+    assert (_authorized(unreadable), unreadable.reason) == (False, "policy_unavailable")
 
     # Concurrent revocations remain read-only and never expose tenant internals.
     api.fake.permissions[(APP["full_name"], "bob")] = "none"

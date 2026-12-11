@@ -41,6 +41,59 @@ def _cfg(data: dict) -> ProjectConfig:
     return _load(data)[0]
 
 
+def test_issue_assignees_absent_means_filer():
+    config, problems = projectconfig.parse({})
+    assert config.issue_assignees == ("filer",)
+    assert problems == []
+
+
+def test_issue_assignees_null_reports_one_problem_and_falls_back():
+    config, problems = projectconfig.parse({"issue_assignees": None})
+    assert config.issue_assignees == ("filer",)
+    assert len(problems) == 1 and "issue_assignees" in problems[0]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("filer", ("filer",)),
+        ([], ()),
+        (["filer", "carol"], ("filer", "carol")),
+        (["carol", "@dave"], ("carol", "dave")),
+    ],
+)
+def test_issue_assignees_accepted_forms(raw, expected):
+    config, problems = projectconfig.parse({"issue_assignees": raw})
+    assert config.issue_assignees == expected
+    assert problems == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        42,
+        "bob",
+        ["acme/team"],
+        ["bad login!"],
+        ["bob-"],
+        ["bob--smith"],
+        [f"user-{i}" for i in range(11)],
+    ],
+)
+def test_issue_assignees_malformed_reports_one_problem_and_falls_back(raw):
+    config, problems = projectconfig.parse({"issue_assignees": raw})
+    assert config.issue_assignees == ("filer",)
+    assert len(problems) == 1 and "issue_assignees" in problems[0]
+
+
+def test_resolve_assignees_dedupes_ignoring_case_and_caps_at_ten():
+    setting = ("filer", "Alice", *(f"user-{i}" for i in range(11)))
+    assert policy.resolve_assignees(setting, "alice") == [
+        "alice",
+        *(f"user-{i}" for i in range(9)),
+    ]
+
+
 # ── code defaults and the 3x2 grid (test_llm_config.py) ──────────────────────
 
 

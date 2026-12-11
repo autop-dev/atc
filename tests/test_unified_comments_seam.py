@@ -355,6 +355,33 @@ END_TO_END_CASES = (
 )
 
 
+def test_unified_review_on_pull_request_queues_review_under_permission_split(api):
+    world = World(api, REVIEW_ON)
+    api.fake.permissions[(APP["full_name"], "bob")] = "write"
+    event, payload = _surface(api, 1399, "@autop review", "pr_conversation")
+    # A PR cannot also be the issue named by its conventional head branch.
+    # Keep the worked issue distinct so review's epic routing can check it.
+    api.fake.pulls[(APP["full_name"], 12)]["head"]["ref"] = "feat/issue-7"
+    api.fake.issues[(APP["full_name"], 7)] = {
+        "number": 7,
+        "state": "open",
+        "labels": [],
+    }
+
+    _send(api, event, payload, "seam-pr-review-permission-split")
+    world.run_actions()
+
+    request = _request(api, 1399)
+    assert request["state"] == "running"
+    assert [step["action"] for step in request["steps"]] == ["review"]
+    jobs = _rows(api, "jobs")
+    assert len(jobs) == 1
+    assert jobs[0]["kind"] == "pr_review"
+    assert jobs[0]["packet"]["pr"]["head_sha"] == SHA
+    assert ("GET", "/repos/acme/app/issues/12/parent") not in api.fake.requests
+    assert ("GET", "/repos/acme/app/issues/7/parent") in api.fake.requests
+
+
 @pytest.mark.parametrize(
     ("surface", "instruction", "template", "interpreted"),
     END_TO_END_CASES,

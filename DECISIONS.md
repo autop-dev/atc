@@ -3162,3 +3162,46 @@ miss future pre-review failures and duplicate runner semantics; changing the
 runner protocol, because the plane already receives the public note; and
 changing the verdict-cap comment, which is existing reviewer workflow outside
 this issue.
+
+
+## Issue #43 — publish bounded policy refusals
+
+### 2026-12-12 — Revalidate timeout notices without unreadable target policy
+
+Only the current revision's canonical `policy_unavailable` refusal may skip
+GitHub target-policy reads at publication. It still requires live project and
+repository coverage, author write access, and an unchanged source. This path
+grants no work capabilities. Rejected: accepting any unavailable guard result,
+which could publish after source or access verification failed; and rerunning
+all target-policy reads for the notice, which repeats the failure it reports
+and leaves the thread silent (FR-003).
+
+Treat `implementation_hold.UNKNOWN` as unavailable in the unified comment
+guard, retaining the helper's fail-closed result for its other callers. This
+preserves bounded retries for dependency-read failures, including 404 (FR-005),
+instead of presenting an unverified hold as a confirmed policy refusal.
+
+### 2026-12-12 — CI repair: distinguish the PR from its worked issue
+
+The new permission-split seam fixture gave PR #12 the head `feat/issue-12`.
+The review builder correctly treats that branch as work on issue #12 and
+checks its native parent, causing the no-PR-parent-read assertion to fail.
+Use issue #7 as the worked issue of PR #12, seed its readable issue view,
+and assert that its parent is checked while the PR's parent is never read.
+Keep the exact queued-review and head-SHA assertions and the permission
+split fake unchanged. Rejected: removing the parent-read assertion or changing
+production epic routing, which would lose acceptance coverage or weaken
+existing issue-parent constraints. PostgreSQL execution remains CI-only under
+the repository gate declaration.
+
+### 2026-12-12 — CI repair: bind the timeout fixture to its PR head
+
+All three PostgreSQL shards failed the PR cases of the bounded-refusal test
+before validation: the fixture seeded a pull request at `SHA` but created its
+request without that head. Pass the seeded SHA to the existing request helper,
+as other PR recovery tests do, so the real coordinator accepts the sequence
+and the test reaches the persistent dependency failure. Keep every refusal,
+exactly-once publication, terminal-state, and no-work assertion unchanged.
+Rejected: relaxing the coordinator's verified-head requirement or assertions;
+the failure is incomplete test setup, not a product-policy defect. PostgreSQL
+execution remains CI-only under the repository gate declaration.

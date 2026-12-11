@@ -49,7 +49,7 @@ REFS = {"o/web#1257", "o/web#1259", "o/web#1260", "o/admin#94", "o/web#1381"}
 
 def test_one_deleted_blocker_leaves_only_itself_unknown():
     client = _client({1259: "CLOSED", 1260: "CLOSED", 94: "CLOSED", 1381: "OPEN"})
-    states, _ = boardsnap.ref_details(client, "t", REFS)
+    states, _, _ = boardsnap.ref_details(client, "t", REFS)
     assert states == {
         "o/web#1259": "CLOSED",
         "o/web#1260": "CLOSED",
@@ -60,7 +60,7 @@ def test_one_deleted_blocker_leaves_only_itself_unknown():
 
 def test_closed_blockers_release_despite_a_deleted_one_elsewhere():
     client = _client({1259: "CLOSED", 1260: "CLOSED", 94: "CLOSED", 1381: "OPEN"})
-    states, _ = boardsnap.ref_details(client, "t", REFS)
+    states, _, _ = boardsnap.ref_details(client, "t", REFS)
     cards = [
         {
             "ref": "o/web#1266",
@@ -88,7 +88,7 @@ def test_closed_blockers_release_despite_a_deleted_one_elsewhere():
 
 def test_an_error_without_an_alias_path_fails_the_chunk():
     client = _client({1259: "CLOSED"}, errors=[{"type": "RATE_LIMITED"}])
-    states, _ = boardsnap.ref_details(client, "t", {"o/web#1259"})
+    states, _, _ = boardsnap.ref_details(client, "t", {"o/web#1259"})
     assert states == {}
 
 

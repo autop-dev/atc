@@ -6,6 +6,7 @@ the fake GitHub serving the pinned spec at its sha."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import threading
 import time
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from atc.db import Conflict, NotFound, Rejected
-from atc.flows import authoring_filing, authoring_validate
+from atc.flows import authoring_filing, authoring_validate, setup_plan
 from atc.flows.authoring_validate import validate
 from atc.store.authoring import AuthoringStore
 from atc.store.workspace import WorkspaceStore
@@ -404,8 +405,10 @@ def _filing_plan(proposal: dict):
     return authoring_filing.plan_filing(session, {}, set())
 
 
-def test_a_single_unblocking_story_repo_is_filed_direct():
-    actions = _filing_plan(_direct_plan())
+def test_single_story_blocking_a_multi_story_repository_is_direct():
+    proposal = _direct_plan()
+    proposal["items"][1]["blocked_by"] = [3]
+    actions = _filing_plan(proposal)
     branches = [a.payload["repo"] for a in actions if a.kind == "authoring_branch"]
     assert branches == ["acme/api"]
     bodies = {
@@ -422,16 +425,23 @@ def test_a_single_unblocking_story_repo_is_filed_direct():
     assert all("Integration branch:" in bodies[i] for i in (1, 2))
 
 
-def test_a_single_story_that_blocks_a_sibling_stays_integration():
+def test_blocking_single_story_repositories_are_all_direct():
     proposal = _direct_plan()
-    proposal["items"][1]["blocked_by"] = [3]
+    proposal["items"].pop(2)
+    proposal["items"][2]["index"] = 2
+    proposal["items"][2]["blocked_by"] = [1]
     actions = _filing_plan(proposal)
     branches = [a.payload["repo"] for a in actions if a.kind == "authoring_branch"]
-    assert branches == ["acme/api", "acme/docs"]
+    assert branches == []
     epic = next(a.payload for a in actions if a.dedup.endswith(":0:issue"))
-    docs = next(a.payload for a in actions if a.dedup.endswith(":3:issue"))
-    assert "Direct repositories:" not in epic["body"]
-    assert "Integration branch: epic/042-issue-authoring-chat" in docs["body"]
+    assert "Direct repositories: acme/api, acme/docs" in epic["body"]
+    stories = [
+        a.payload["body"]
+        for a in actions
+        if a.kind == "authoring_issue" and a.payload["index"] in (1, 2)
+    ]
+    assert len(stories) == 2
+    assert all("Integration branch:" not in body for body in stories)
 
 
 def test_an_all_direct_plan_creates_no_branch():
@@ -503,7 +513,6 @@ def test_confirm_plans_every_write_in_order_and_moves_to_filing(chat):
     planned = _planned(w)
     assert [(k, d) for k, d, _ in planned] == [
         ("authoring_issue", f"authoring:{sid}:0:issue"),
-        ("authoring_branch", f"authoring:{sid}:0:branch:acme/control"),
         ("authoring_issue", f"authoring:{sid}:2:issue"),  # P1 first
         ("authoring_issue", f"authoring:{sid}:1:issue"),
         ("authoring_issue", f"authoring:{sid}:3:issue"),
@@ -523,11 +532,11 @@ def test_confirm_plans_every_write_in_order_and_moves_to_filing(chat):
     assert f"Spec: {pin}#user-story-1" in epic["body"]
     assert epic["body"].endswith(f"Autop-authoring: {sid}/0")
     assert story["labels"] == ["autop", "P2"]
-    assert "Direct repositories: acme/app" in epic["body"]
+    assert "Direct repositories: acme/app, acme/control" in epic["body"]
     assert "Integration branch:" not in story["body"]
     assert f"Spec: {pin}#user-story-2" in story["body"]
     assert "Blocked-by: acme/app#100" in story["body"]
-    assert planned[1][2]["branch"] == "epic/042-issue-authoring-chat"
+    assert "Integration branch:" not in planned[1][2]["body"]
     story_link = next(p for _, d, p in planned if d.endswith(":1:link"))
     assert story_link["parent"] == 0
     assert story_link["blocked_by"] == [2, "acme/app#100"]
@@ -540,6 +549,128 @@ def test_confirm_plans_every_write_in_order_and_moves_to_filing(chat):
             "SELECT action FROM audit_log WHERE action = 'authoring.filing'"
         ).fetchall()
     assert len(audit) == 1
+
+
+@requires_db
+def test_confirm_assigns_the_creator_not_the_confirmer(chat):
+    w, svc, store, project, account = chat
+    session = _proposed(chat)
+    with w.api.db.transaction() as conn:
+        bob = conn.execute(
+            "INSERT INTO tenants (github_user_id, login) VALUES (99174, 'bob') "
+            "RETURNING id"
+        ).fetchone()["id"]
+        conn.execute(
+            "UPDATE authoring_sessions SET confirmed_by = %s WHERE id = %s",
+            (bob, session.id),
+        )
+    authoring_filing.confirm(svc, store, store.get(session.id), project, account)
+    issues = [p for kind, _, p in _planned(w) if kind == "authoring_issue"]
+    assert issues and {tuple(item["assignees"]) for item in issues} == {("alice",)}
+
+
+@requires_db
+def test_confirm_falls_back_to_the_confirmer_without_a_creator(chat):
+    w, svc, store, project, account = chat
+    session = _proposed(chat)
+    with w.api.db.transaction() as conn:
+        bob = conn.execute(
+            "INSERT INTO tenants (github_user_id, login) VALUES (99175, 'bob') "
+            "RETURNING id"
+        ).fetchone()["id"]
+        conn.execute(
+            "UPDATE authoring_sessions SET created_by = NULL, confirmed_by = %s "
+            "WHERE id = %s",
+            (bob, session.id),
+        )
+    authoring_filing.confirm(svc, store, store.get(session.id), project, account)
+    issues = [p for kind, _, p in _planned(w) if kind == "authoring_issue"]
+    assert issues and {tuple(item["assignees"]) for item in issues} == {("bob",)}
+
+
+@requires_db
+def test_confirm_merges_setting_and_filer(chat):
+    w, svc, store, project, account = chat
+    project = dataclasses.replace(
+        project, config={"issue_assignees": ["filer", "Alice", "carol"]}
+    )
+    authoring_filing.confirm(svc, store, _proposed(chat), project, account)
+    issues = [p for kind, _, p in _planned(w) if kind == "authoring_issue"]
+    assert issues and {tuple(item["assignees"]) for item in issues} == {
+        ("alice", "carol")
+    }
+
+
+@requires_db
+def test_item_assignees_override_the_setting(chat):
+    w, svc, store, project, account = chat
+    proposal = _proposal()
+    proposal["items"][0]["assignees"] = ["@bob"]
+    proposal["items"][1]["assignees"] = []
+    project = dataclasses.replace(project, config={"issue_assignees": ["carol"]})
+    authoring_filing.confirm(svc, store, _proposed(chat, proposal), project, account)
+    issues = {p["index"]: p for kind, _, p in _planned(w) if kind == "authoring_issue"}
+    assert issues[0]["assignees"] == ["bob"]
+    assert issues[1]["assignees"] == []
+    assert issues[2]["assignees"] == ["carol"]
+
+
+@requires_db
+@pytest.mark.parametrize("login", ["filer", "@filer"])
+def test_item_assignee_named_filer_is_a_literal_login(chat, login):
+    w, svc, store, project, account = chat
+    proposal = _proposal()
+    proposal["items"][0]["assignees"] = [login]
+    authoring_filing.confirm(svc, store, _proposed(chat, proposal), project, account)
+    issues = {p["index"]: p for kind, _, p in _planned(w) if kind == "authoring_issue"}
+    assert issues[0]["assignees"] == ["filer"]
+
+
+@requires_db
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "bob",
+        [7],
+        ["acme/team"],
+        ["bad login!"],
+        ["bob-"],
+        ["bob--smith"],
+        [f"user-{i}" for i in range(11)],
+    ],
+)
+def test_bad_item_assignees_are_rejected_before_filing(chat, bad):
+    w, svc, store, project, account = chat
+    proposal = _proposal()
+    proposal["items"][1]["assignees"] = bad
+    session = _proposed(chat, proposal)
+    with pytest.raises(Rejected, match=r"items\[1\]: bad_assignee"):
+        authoring_filing.confirm(svc, store, session, project, account)
+    assert store.get(session.id).state == "proposed"
+    assert not w.actions()
+
+
+@requires_db
+def test_setup_confirm_plans_no_assignees(chat):
+    w, svc, store, project, account = chat
+    session = store.create(project.id, account, kind="setup")
+    proposal = {
+        "plan": 1,
+        "writes": [
+            {"index": 0, "kind": "labels", "repo": "acme/app"},
+        ],
+        "scaffold": {"ref": "b" * 40, "version": 1},
+        "discarded": False,
+        "validation": [],
+    }
+    with w.api.db.transaction() as conn:
+        conn.execute(
+            "UPDATE authoring_sessions SET state = 'proposed', proposal = %s::jsonb "
+            "WHERE id = %s",
+            (json.dumps(proposal), session.id),
+        )
+    setup_plan.confirm(svc, store, store.get(session.id), project, account)
+    assert w.actions() and all("assignees" not in row["payload"] for row in w.actions())
 
 
 @requires_db
@@ -580,7 +711,7 @@ def test_a_second_confirm_plans_only_items_without_an_issue(chat):
         conn.execute(
             "UPDATE plane_actions SET state = 'done', attempts = 1, last_error = NULL "
             "WHERE dedup_key = ANY(%s)",
-            ([f"authoring:{sid}:0:issue", f"authoring:{sid}:0:branch:acme/app"],),
+            ([f"authoring:{sid}:0:issue"],),
         )
         conn.execute(
             "UPDATE plane_actions SET state = 'failed', attempts = 6, "
@@ -599,7 +730,6 @@ def test_a_second_confirm_plans_only_items_without_an_issue(chat):
     )
     # The rest re-armed in S4.2 order, after every row planned before.
     assert [a["dedup_key"] for a in rearmed] == [
-        f"authoring:{sid}:0:branch:acme/control",
         f"authoring:{sid}:2:issue",
         f"authoring:{sid}:1:issue",
         f"authoring:{sid}:3:issue",
@@ -611,7 +741,7 @@ def test_a_second_confirm_plans_only_items_without_an_issue(chat):
     assert rearmed[0]["seq"] > max(a["seq"] for a in before.values())
     assert all(a["last_error"] is None for a in rearmed)
     # The failed issue may have reached GitHub: its next claim reconciles.
-    assert [a["attempts"] for a in rearmed] == [0, 1, 0, 0, 0, 0, 0, 0]
+    assert [a["attempts"] for a in rearmed] == [1, 0, 0, 0, 0, 0, 0]
 
 
 @requires_db

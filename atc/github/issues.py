@@ -573,6 +573,33 @@ def create_issue(
     ).json()
 
 
+def add_assignees(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    logins: list[str],
+) -> list[str]:
+    what = "POST /repos/{repo}/issues/{number}/assignees"
+    response = client.request(
+        "POST",
+        f"/repos/{repo}/issues/{int(number)}/assignees",
+        what=what,
+        bearer=token,
+        json={"assignees": list(logins)},
+        ok=(201,),
+    )
+    try:
+        answer = response.json()
+    except ValueError as exc:
+        raise GitHubError(response.status_code, f"{what} (invalid JSON)") from exc
+    return [
+        str(assignee["login"])
+        for assignee in answer.get("assignees", [])
+        if isinstance(assignee, dict) and isinstance(assignee.get("login"), str)
+    ]
+
+
 def edit_body(
     client: GitHubClient, token: str, repo: str, number: int, body: str
 ) -> None:

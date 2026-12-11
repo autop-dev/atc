@@ -26,8 +26,9 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from atc import projectconfig
 from atc.db import Conflict, Rejected
-from atc.flows import authoring_validate
+from atc.flows import authoring_assignees, authoring_validate
 from atc.github import queries, refs
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.services import Services
@@ -136,13 +137,8 @@ def direct_repos(items: list[dict], e: int) -> list[str]:
         grouped.setdefault(str(items[i]["repo"]).casefold(), []).append(i)
     return [
         str(items[members[0]]["repo"])
-        for repo, members in grouped.items()
+        for members in grouped.values()
         if len(members) == 1
-        and all(
-            str(items[j]["repo"]).casefold() == repo
-            or members[0] not in _blockers(items[j])
-            for j in children
-        )
     ]
 
 
@@ -302,7 +298,10 @@ def held(cards: list[dict], markers: frozenset[str]) -> set[str]:
 
 
 def plan_filing(
-    session: Session, repos: Mapping[str, Mapping[str, Any]], filed: set[int]
+    session: Session,
+    repos: Mapping[str, Mapping[str, Any]],
+    filed: set[int],
+    assignees: Mapping[int, list[str]] | None = None,
 ) -> list[outbox.Planned]:
     """The S4.2 actions for every item without an issue in `filed`, and
     every item's link whether filed or not: an issue filed before its link
@@ -324,6 +323,9 @@ def plan_filing(
         item = items[i]
         labels = ["autop", "epic" if item["kind"] == "epic" else None]
         labels += [item["priority"], "human-task" if item.get("human") else None]
+        assignment = (
+            {"assignees": list(assignees.get(i, []))} if assignees is not None else {}
+        )
         return step(
             "authoring_issue",
             i,
@@ -334,6 +336,7 @@ def plan_filing(
             labels=[x for x in labels if x],
             board={"status": "Todo", "priority": item["priority"]},
             blockers=list(dict.fromkeys(_blockers(item))),
+            **assignment,
         )
 
     def link(i: int) -> outbox.Planned:
@@ -452,9 +455,15 @@ def confirm(
         )
         if (current.proposal, current.spec) != (session.proposal, session.spec):
             raise Conflict("the proposal changed; read the session again")
+        who = authoring_assignees.filer(conn, current)
+        cfg = projectconfig.for_project(project)
+        assignees = {
+            i: authoring_assignees.for_item(item, cfg.issue_assignees, who)
+            for i, item in enumerate(current.proposal["items"])
+        }
         entries = (current.filing or {}).get("items") or {}
         filed = {int(k) for k, v in entries.items() if v.get("issue")}
-        actions = plan_filing(current, repos, filed)
+        actions = plan_filing(current, repos, filed, assignees)
         # An item's step that failed, or was skipped after one, runs again
         # (FR-026); a done step is never repeated.
         outbox.plan(
