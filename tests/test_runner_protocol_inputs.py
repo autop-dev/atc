@@ -37,9 +37,10 @@ def test_the_range_keeps_every_earlier_feature_gate():
     # spec 078 took 31 (direct epic story packets), pinned review specs took
     # 32, spec 079 took 33 (read-only sibling repositories), and specs 086/087
     # took 34 (optional Autop-blocker outcome evidence and runner tool reports),
-    # spec 098 took 35 (release-ready blockers), and spec 099 took 36
-    # (optional authoring item assignees, not gated).
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 36)
+    # spec 098 took 35 (release-ready blockers), spec 099 took 36 (optional
+    # authoring item assignees, not gated), and spec 101 took 37
+    # (provider-independent pre-review effort and built-in review contract).
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 37)
     assert protocol.EPIC_DIRECT == 31
     assert protocol.REVIEW_SPEC == 32
     assert protocol.READ_REPOS == 33
@@ -60,6 +61,7 @@ def test_the_range_keeps_every_earlier_feature_gate():
     assert protocol.negotiate(1, 34) == 34
     assert protocol.negotiate(1, 35) == 35
     assert protocol.negotiate(1, 36) == 36
+    assert protocol.negotiate(1, 37) == 37
 
 
 _SPEC_SHA = "e" * 40

@@ -1,4 +1,4 @@
-"""`routing.flow_route` for the `audit` flow (spec 035 US1)."""
+"""Provider-independent routing policies for audit and pre-review flows."""
 
 from __future__ import annotations
 
@@ -14,6 +14,72 @@ BACKUP = {
     "sonnet": {"runtime": "claude", "model": "sonnet", "thinking": "think"},
     "gem": {"runtime": "gemini", "model": "gemini-pro"},
 }
+
+
+def _pre_review_config() -> ProjectConfig:
+    raw = {
+        "agents": {
+            "profiles": {
+                "codex": {"runtime": "codex", "model": "sol", "effort": "low"},
+                "gemini": {"runtime": "gemini", "model": "gemini-pro"},
+            },
+            "flows": {
+                "pre_review": {
+                    "runtime": "claude",
+                    "model": "sonnet",
+                    "effort": "xhigh",
+                    "fallback_profiles": ["codex", "gemini"],
+                    "routing": {"cheap": {"runtime": "claude", "model": "haiku"}},
+                }
+            },
+        }
+    }
+    cfg, problems = projectconfig.parse(raw)
+    assert problems == []
+    return cfg
+
+
+def test_pre_review_effort_kept_for_claude_route():
+    route = routing.flow_route(_pre_review_config(), "pre_review")
+    assert route["full"]["provider"] == "claude"
+    assert route["full"]["effort"] == "xhigh"
+    assert [tier["effort"] for tier in route["fallbacks"]] == ["xhigh", "xhigh"]
+
+
+def test_pre_review_route_has_no_cheap_tier():
+    cfg = _pre_review_config()
+    assert res.cheap_config(cfg, "pre_review") is not None
+    route = routing.flow_route(cfg, "pre_review")
+    assert route["cheap"] is None
+    assert [(tier["provider"], tier["model"]) for tier in route["fallbacks"]] == [
+        ("codex", "sol"),
+        ("gemini", "gemini-pro"),
+    ]
+
+
+def test_pr_review_route_unchanged():
+    raw = {
+        "agents": {
+            "flows": {
+                "pre_review": {
+                    "runtime": "codex",
+                    "model": "sol",
+                    "effort": "max",
+                },
+                "pr_review": {
+                    "runtime": "claude",
+                    "model": "sonnet",
+                    "routing": {"cheap": {"model": "haiku"}},
+                },
+            }
+        }
+    }
+    cfg, problems = projectconfig.parse(raw)
+    assert problems == []
+    route = routing.flow_route(cfg, "pr_review")
+    assert route["cheap"] is not None
+    assert route["full"]["effort"] is None
+    assert route["cheap"]["effort"] is None
 
 
 def _route(raw: dict) -> dict:

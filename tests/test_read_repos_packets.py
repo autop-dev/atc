@@ -152,7 +152,12 @@ def test_every_declared_agent_builder_carries_the_frozen_read_set(api):
     ]
     for job in jobs:
         assert job.packet["read_repos"][0]["repo"] == "acme/lib"
-        assert job.packet["min_protocol"] == protocol.READ_REPOS
+        expected = (
+            protocol.PRE_REVIEW_BUILTIN
+            if job.kind == "pre_review"
+            else protocol.READ_REPOS
+        )
+        assert job.packet["min_protocol"] == expected
 
 
 def test_packet_matches_mixed_case_config_source(api):

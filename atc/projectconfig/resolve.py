@@ -34,6 +34,8 @@ from atc.projectconfig.schema import (
     BACKENDS,
     DEFAULTS,
     FLOWS,
+    PRE_REVIEW_EFFORT_MARKER,
+    PRE_REVIEW_EFFORTS,
     PROVIDER_SCOPED_KEYS,
     PROVIDERS,
     RUNNER_RUNTIMES,
@@ -494,6 +496,16 @@ def pre_review_route(cfg: ProjectConfig) -> tuple[AgentConfig | None, str]:
             f"{normalise_model(impl.model)})"
         )
     return resolved, ""
+
+
+def pre_review_effort(cfg: ProjectConfig) -> str:
+    """The provider-independent flow setting, safe for tolerant stored reads."""
+    for layer, _, _ in _layer_stack(cfg, "pre_review")[0:3:2]:
+        if layer.get(PRE_REVIEW_EFFORT_MARKER):
+            raw = layer.get("effort")
+            effort = raw.strip().lower() if isinstance(raw, str) else ""
+            return effort if effort in PRE_REVIEW_EFFORTS else "high"
+    return "high"
 
 
 def audit_error(resolved: AgentConfig) -> str | None:

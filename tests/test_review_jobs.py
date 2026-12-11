@@ -564,7 +564,7 @@ def test_pre_review_refuses_the_implement_runtime_and_model(api):
     assert r.status_code == 422 and "same runtime and model as implement" in r.text
 
 
-def test_pre_review_packet_carries_both_routes_and_the_coder_identity(api):
+def test_pre_review_packet_requires_protocol_37(api):
     who, project = _project(api, PRE_CONFIG)
     api.fake.issues[("acme/app", 7)] = {
         "number": 7,
@@ -581,13 +581,13 @@ def test_pre_review_packet_carries_both_routes_and_the_coder_identity(api):
     # Core 307aa9d: the runner splits the draft's diff under the input cap.
     assert packet["files"] == ["a.py", "b.py"]
     assert packet["skip_files"] == []
-    assert "min_protocol" not in packet
+    assert packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN == 37
     assert packet["limits"] == {"max_diff_bytes": 200_000, "max_invocations": 8}
     assert packet["route"]["full"] == {
         "provider": "codex",
         "model": "sol",
         "thinking_tokens": 0,
-        "effort": None,
+        "effort": "high",
         "max_turns": 8,
         "extra_args": [],
         "profile": "",
@@ -787,8 +787,10 @@ def test_pre_review_packet_keys_unchanged(api):
         "conventions",
         "bots",
         "node_id",
+        "min_protocol",
     }
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 36)
+    assert row["packet"]["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 37)
 
 
 def test_pre_review_packet_carries_the_final_reviews_skip_files(api):

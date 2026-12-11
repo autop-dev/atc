@@ -429,6 +429,84 @@ def test_root_flow_profiles_route_agent_flows_and_pre_review():
     assert res.purpose_config(cfg, "implement")[1] == ""
 
 
+@pytest.mark.parametrize("effort", ["ultra", "extreme", 7])
+def test_pre_review_effort_rejects_unknown_values(effort):
+    raw = {
+        "agents": {
+            "flows": {
+                "pre_review": {
+                    "runtime": "claude",
+                    "model": "sonnet",
+                    "effort": effort,
+                }
+            }
+        }
+    }
+    with pytest.raises(Rejected, match="low, medium, high, xhigh, max"):
+        projectconfig.validate(raw, org_login="acme")
+
+
+def test_pre_review_effort_defaults_high():
+    cfg = _cfg(
+        {
+            "projects": [
+                {
+                    "agents": {
+                        "flows": {
+                            "pre_review": {
+                                "runtime": "claude",
+                                "model": "sonnet",
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    )
+    assert res.pre_review_effort(cfg) == "high"
+
+
+def test_pre_review_profile_effort_stays_provider_scoped():
+    cfg = _cfg(
+        {
+            "projects": [
+                {
+                    "agents": {
+                        "profiles": {
+                            "reviewer": {
+                                "runtime": "codex",
+                                "model": "sol",
+                                "effort": "low",
+                            }
+                        },
+                        "flows": {"pre_review": {"profile": "reviewer"}},
+                    }
+                }
+            ]
+        }
+    )
+    assert res.pre_review_effort(cfg) == "high"
+    assert routing.flow_route(cfg, "pre_review")["full"]["effort"] == "high"
+
+
+def test_implement_effort_still_dropped_for_claude():
+    cfg, problems = projectconfig.parse(
+        {
+            "agents": {
+                "defaults": {"runtime": "codex", "effort": "xhigh"},
+                "flows": {
+                    "implement": {
+                        "runtime": "claude",
+                        "model": "sonnet",
+                    }
+                },
+            }
+        }
+    )
+    assert problems == []
+    assert routing.flow_route(cfg, "implement")["full"]["effort"] is None
+
+
 def test_project_flow_profile_beats_root_flow_profile():
     cfg = _cfg(
         {

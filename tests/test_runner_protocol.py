@@ -27,6 +27,7 @@ from atc.protocol import (
     EPIC_FINDINGS,
     GIT_IDENTITY,
     HUMAN_FOLLOWUPS,
+    PRE_REVIEW_BUILTIN,
     PRE_REVIEW_COVERAGE,
     PROJECT_AUDIT,
     PROTOCOL_MAX,
@@ -163,7 +164,7 @@ def test_disjoint_protocol_is_426_with_ranges_only(runner_world):
     assert _job_state(alice, job["id"]) == "queued"
 
 
-def test_protocol_maximum_is_36_and_minimum_unchanged():
+def test_protocol_maximum_is_37_and_minimum_unchanged():
     """Spec 027 FR-007 raised the floor to 16, the claim reply's
     `git_identity`; control spec 023 took 17 (post-release analysis); spec 029
     took 18, the runtime login state; control spec 035 took 19, the
@@ -175,7 +176,8 @@ def test_protocol_maximum_is_36_and_minimum_unchanged():
     packets use the next version, 33; spec 086's optional Autop-blocker
     evidence and spec 087's runner tool reports raised the ceiling to 34;
     control spec 098's release-ready blocker policy raised it to 35; control
-    spec 099's additive authoring assignees raise the maximum to 36. The
+    spec 099's additive authoring assignees raised the maximum to 36; control
+    spec 101's pre-review contract raises it to 37. The
     history below it (service information 8, DECISIONS.md S005; the spec on
     pre-review and PR repairs 13, C39; the approval gate 14, control spec 018;
     the ci_fix classification 15, control spec 020) is still what every
@@ -189,7 +191,7 @@ def test_protocol_maximum_is_36_and_minimum_unchanged():
     assert EPIC_DIRECT == 31
     assert REVIEW_SPEC == 32
     assert READ_REPOS == 33
-    assert PROTOCOL_MAX == 36
+    assert PROTOCOL_MAX == PRE_REVIEW_BUILTIN == 37
     assert READY_BLOCKER == 35
     assert RUNNER_TOOLS == AUTOP_BLOCKERS == 34
     assert AUTHORING == 23
