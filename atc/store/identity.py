@@ -104,10 +104,11 @@ class IdentityStore:
                 "SELECT * FROM workspaces WHERE tenant_id = %s AND is_default",
                 (tenant.id,),
             ).fetchone()
-            # Registered now, so no longer waiting (D99).
-            conn.execute(
-                "DELETE FROM waitlist WHERE github_user_id = %s", (github_user_id,)
-            )
+            # Revocation may have won after the callback's registration check.
+            if tenant.access_level != "pending":
+                conn.execute(
+                    "DELETE FROM waitlist WHERE github_user_id = %s", (github_user_id,)
+                )
         return tenant, _workspace(ws)
 
     def tenant(self, tenant_id: str) -> Tenant | None:
@@ -210,13 +211,21 @@ class IdentityStore:
         tenant_id: str,
         ttl: int,
         org_candidates: list[int] | None = None,
-    ) -> None:
+    ) -> bool:
+        """Issue a session only while the tenant is approved, fencing revocation."""
         with self.db.transaction() as conn:
+            tenant = conn.execute(
+                "SELECT access_level FROM tenants WHERE id = %s FOR NO KEY UPDATE",
+                (tenant_id,),
+            ).fetchone()
+            if tenant is None or tenant["access_level"] == "pending":
+                return False
             conn.execute(
                 "INSERT INTO sessions (token_hash, tenant_id, expires_at, org_candidates) "
                 "VALUES (%s, %s, CURRENT_TIMESTAMP + (%s * INTERVAL '1 second'), %s)",
                 (token_hash, tenant_id, ttl, Jsonb(org_candidates or [])),
             )
+        return True
 
     def session_org_candidates(
         self, token_hash: str, tenant_id: str

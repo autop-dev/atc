@@ -112,6 +112,7 @@ def add_member(
             project_id,
             target_tenant_id,
             actor_tenant_id=scope.ctx.tenant.id,
+            require_admission=True,
         )
     except Rejected as exc:
         raise Conflict(str(exc)) from exc

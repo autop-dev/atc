@@ -50,7 +50,7 @@ class AdmissionStore:
         """Consume one waitlist row and record its admission atomically."""
         with self.db.transaction() as conn:
             waiting = conn.execute(
-                "SELECT * FROM waitlist WHERE github_user_id = %s FOR UPDATE",
+                "SELECT * FROM waitlist WHERE github_user_id = %s",
                 (github_user_id,),
             ).fetchone()
             if waiting is None:
@@ -75,10 +75,29 @@ class AdmissionStore:
                 ),
             ).fetchone()
             created = row is not None
-            if row is None:
+            # Match sign-in and revocation: tenant first, then waitlist. The
+            # first read only supplies registration details; recheck under lock.
+            row = conn.execute(
+                "SELECT * FROM tenants WHERE github_user_id = %s FOR NO KEY UPDATE",
+                (github_user_id,),
+            ).fetchone()
+            waiting = conn.execute(
+                "SELECT 1 FROM waitlist WHERE github_user_id = %s FOR UPDATE",
+                (github_user_id,),
+            ).fetchone()
+            if waiting is None:
+                raise NotFound("waitlist entry does not exist")
+            restored = row["access_level"] == "pending"
+            if restored:
                 row = conn.execute(
-                    "SELECT * FROM tenants WHERE github_user_id = %s",
-                    (github_user_id,),
+                    """
+                    UPDATE tenants SET access_level = 'member',
+                                       updated_at = CURRENT_TIMESTAMP
+                     WHERE id = %s AND github_user_id = %s
+                       AND access_level = 'pending'
+                 RETURNING *
+                    """,
+                    (row["id"], github_user_id),
                 ).fetchone()
             tenant = _tenant(row)
 
@@ -102,7 +121,19 @@ class AdmissionStore:
             conn.execute(
                 "DELETE FROM waitlist WHERE github_user_id = %s", (github_user_id,)
             )
-            if created:
+            if created or restored:
+                detail = {
+                    "actor": admin_tenant_id,
+                    "target": tenant.id,
+                    "from": "pending",
+                    "to": tenant.access_level,
+                    "github_user_id": github_user_id,
+                    "login": tenant.login,
+                    "admitted_by_tenant_id": admin_tenant_id,
+                    "created": created,
+                }
+                if restored:
+                    detail["restored"] = True
                 conn.execute(
                     """
                     INSERT INTO audit_log (workspace_id, tenant_id, action, detail)
@@ -110,14 +141,7 @@ class AdmissionStore:
                     """,
                     (
                         tenant.id,
-                        Jsonb(
-                            {
-                                "github_user_id": github_user_id,
-                                "login": tenant.login,
-                                "admitted_by_tenant_id": admin_tenant_id,
-                                "created": True,
-                            }
-                        ),
+                        Jsonb(detail),
                     ),
                 )
         return Admitted(tenant=tenant, created=created)

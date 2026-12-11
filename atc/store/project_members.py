@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any, Literal
 
@@ -110,9 +111,16 @@ class ProjectMemberStore:
         target_tenant_id: str,
         *,
         actor_tenant_id: str,
+        require_admission: bool = False,
     ) -> bool:
-        """Grant once; return whether membership changed."""
-        return self._change("grant", project_id, target_tenant_id, actor_tenant_id)[1]
+        """Grant once; console callers must revalidate owner admission."""
+        return self._change(
+            "grant",
+            project_id,
+            target_tenant_id,
+            actor_tenant_id,
+            require_admission=require_admission,
+        )[1]
 
     def grant_login(
         self,
@@ -124,7 +132,7 @@ class ProjectMemberStore:
         """Grant the one waitlist-admitted account whose last-known login is
         `login` (exact, case-insensitive), whoever admitted it (spec 076).
         Return its tenant id and whether membership changed. The account is
-        resolved and locked inside the grant transaction, after the project
+        resolved and locked inside the grant transaction, before the project
         lock, so a stale lookup never grants; an unknown, unadmitted or
         ambiguous name is the same 404 and never lists another account."""
         return self._change("grant", project_id, None, actor_tenant_id, login=login)
@@ -139,6 +147,23 @@ class ProjectMemberStore:
         """Revoke once; return whether membership changed."""
         return self._change("revoke", project_id, target_tenant_id, actor_tenant_id)[1]
 
+    def revoke_in(
+        self,
+        conn: Any,
+        project_id: str,
+        target_tenant_id: str,
+        *,
+        actor_tenant_id: str,
+    ) -> bool:
+        """Revoke on a caller-owned transaction."""
+        return self._change(
+            "revoke",
+            project_id,
+            target_tenant_id,
+            actor_tenant_id,
+            conn=conn,
+        )[1]
+
     def _change(
         self,
         transition: Literal["grant", "revoke"],
@@ -147,6 +172,8 @@ class ProjectMemberStore:
         actor_tenant_id: str,
         *,
         login: str | None = None,
+        conn: Any | None = None,
+        require_admission: bool = False,
     ) -> tuple[str, bool]:
         project_id = _uuid(project_id)
         target_tenant_id = None if login is not None else _uuid(target_tenant_id)
@@ -156,7 +183,25 @@ class ProjectMemberStore:
         if (target_tenant_id is None and login is None) or actor_tenant_id is None:
             raise NotFound("identity does not exist")
 
-        with self.db.transaction() as conn:
+        transaction = (
+            self.db.transaction() if conn is None else contextlib.nullcontext(conn)
+        )
+        with transaction as conn:
+            # Platform revocation locks the tenant before workspace/project
+            # rows. Both selectors must follow that order and hold eligibility
+            # stable until the grant commits.
+            target = (
+                self._resolve_login(conn, login)
+                if login is not None
+                else conn.execute(
+                    "SELECT id, github_user_id, access_level FROM tenants "
+                    "WHERE id = %s FOR NO KEY UPDATE",
+                    (target_tenant_id,),
+                ).fetchone()
+            )
+            if target is None:
+                raise NotFound("identity does not exist")
+            target_tenant_id = str(target["id"])
             context = conn.execute(
                 """
                 SELECT w.tenant_id AS owner_tenant_id,
@@ -171,18 +216,23 @@ class ProjectMemberStore:
             ).fetchone()
             if context is None:
                 raise NotFound("project does not exist")
-            if login is not None:
-                target = self._resolve_login(
-                    conn, login, str(context["owner_tenant_id"])
-                )
-                target_tenant_id = str(target["id"])
-                context = {**context, "target_github_user_id": target["github_user_id"]}
-            if context["target_github_user_id"] is None:
-                raise NotFound("identity does not exist")
-
             if transition == "grant":
                 if str(context["owner_tenant_id"]) == target_tenant_id:
                     raise Rejected("the workspace owner is always a member")
+                if target["access_level"] == "pending":
+                    raise NotFound(CANDIDATE_MISSING)
+                if login is not None or require_admission:
+                    admitted = conn.execute(
+                        "SELECT 1 FROM waitlist_admissions WHERE tenant_id = %s "
+                        "AND (%s OR admitted_by = %s) FOR SHARE",
+                        (
+                            target_tenant_id,
+                            login is not None,
+                            context["owner_tenant_id"],
+                        ),
+                    ).fetchone()
+                    if admitted is None:
+                        raise NotFound(CANDIDATE_MISSING)
                 viewer = conn.execute(
                     """
                     SELECT 1 FROM workspace_viewers
@@ -253,32 +303,17 @@ class ProjectMemberStore:
         return target_tenant_id, True
 
     @staticmethod
-    def _resolve_login(conn: Any, login: str, owner_tenant_id: str) -> Any:
-        """The tenant `login` names, share-locked under the project lock so a
-        concurrent sign-in cannot rename it before the grant. Ambiguity
-        is decided before admission (two accounts sharing a stale name fail
-        even when one is admitted); the owner is refused as in the id path
-        before the admission check; the admission row is locked so a
-        concurrent removal cannot race the grant."""
+    def _resolve_login(conn: Any, login: str) -> Any:
+        """Lock before the project; ambiguous names fail before admission."""
         rows = conn.execute(
             """
-            SELECT id, github_user_id FROM tenants
+            SELECT id, github_user_id, access_level FROM tenants
              WHERE lower(login) = lower(%s)
              ORDER BY id LIMIT 2
-               FOR SHARE
+               FOR NO KEY UPDATE
             """,
             (login,),
         ).fetchall()
         if len(rows) != 1:
             raise NotFound(CANDIDATE_MISSING)
-        target = rows[0]
-        tenant_id = str(target["id"])
-        if tenant_id == owner_tenant_id:
-            raise Rejected("the workspace owner is always a member")
-        admitted = conn.execute(
-            "SELECT 1 FROM waitlist_admissions WHERE tenant_id = %s FOR SHARE",
-            (tenant_id,),
-        ).fetchone()
-        if admitted is None:
-            raise NotFound(CANDIDATE_MISSING)
-        return target
+        return rows[0]
