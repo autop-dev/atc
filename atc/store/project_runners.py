@@ -141,6 +141,14 @@ class ProjectRunnerStore:
         if not all(valid_uuid(v) for v in (project_id, runner_id, actor_tenant_id)):
             raise NotFound("project or runner does not exist")
         with self.db.transaction() as conn:
+            # Take the audit actor's foreign-key lock before the project lock,
+            # matching membership/platform revocation's tenant-first order.
+            actor = conn.execute(
+                "SELECT 1 FROM tenants WHERE id = %s FOR KEY SHARE",
+                (actor_tenant_id,),
+            ).fetchone()
+            if actor is None:
+                raise NotFound("project or runner does not exist")
             row = conn.execute(
                 """SELECT pw.tenant_id AS project_owner_tenant_id,
                           r.workspace_id AS runner_workspace_id,

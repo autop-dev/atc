@@ -3,6 +3,21 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #25 — serialize member runner detach with revocation
+
+### 2026-12-12 — Lock the detach audit actor before the project
+
+For spec 097 FR-008, runner detach takes the audit actor's tenant key-share
+lock before locking the project, matching attachment and the tenant-first
+revocation order. Rejected: keeping project-first locking and relying on the
+audit insert's implicit foreign-key lock, which can deadlock against a
+revocation holding the member's tenant lock while waiting for that project.
+
+Two-connection regressions cover detach-first and revoke-first execution,
+observed lock blocking, exactly one detach audit, completed revocation,
+preserved source runners, and no restored attachment on reapproval.
+PostgreSQL execution remains reserved for the declared CI gate.
+
 ## Issue #25 — serialize sessions and Viewer grants with revocation
 
 ### 2026-12-12 — Recheck access under the tenant lock

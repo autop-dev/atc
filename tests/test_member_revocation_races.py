@@ -277,6 +277,113 @@ def test_attachment_first_then_revocation_completes_and_detaches(
     ]
 
 
+@pytest.mark.parametrize("first", ["detach", "revoke"])
+def test_member_detach_and_platform_revocation_complete(api, monkeypatch, first):
+    admin, target, project = _world(api)
+    actor_id = admin.me["tenant"]["id"]
+    target_id = target.me["tenant"]["id"]
+    members = ProjectMemberStore(api.db, admin.workspace_id)
+    assert members.grant(project.id, target_id, actor_tenant_id=actor_id)
+    source = _runner(api.db, target.workspace_id, "member-runner", registered=False)
+    runners = ProjectRunnerStore(api.db, admin.workspace_id)
+    attached = runners.attach(
+        project.id, target.workspace_id, source.id, actor_tenant_id=target_id
+    )
+    transaction = api.db.transaction
+    local = threading.local()
+    locked, second_started, release = (threading.Event() for _ in range(3))
+    pids = {}
+
+    class PausedConnection:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, query, params=None):
+            result = self.conn.execute(query, params)
+            # Pause detach with its project locked, or revoke with its tenant
+            # locked. The old project-first detach deadlocks in either order.
+            table = "projects" if first == "detach" else "tenants"
+            if (
+                getattr(local, "role", None) == "first"
+                and f"FROM {table}" in query
+                and "FOR UPDATE" in query
+                and not locked.is_set()
+            ):
+                locked.set()
+                assert release.wait(10), "first transaction was not released"
+            return result
+
+    @contextlib.contextmanager
+    def controlled_transaction(**kwargs):
+        with transaction(**kwargs) as conn:
+            role = getattr(local, "role", None)
+            if role:
+                conn.execute("SET LOCAL statement_timeout = '10s'")
+                pids[role] = conn.info.backend_pid
+                if role == "second":
+                    second_started.set()
+            yield PausedConnection(conn)
+
+    def run(role, operation):
+        local.role = role
+        if operation == "revoke":
+            return PlatformMemberStore(api.db).revoke(
+                target_id, actor_tenant_id=actor_id
+            )
+        return runners.detach(project.id, source.id, actor_tenant_id=target_id)
+
+    monkeypatch.setattr(api.db, "transaction", controlled_transaction)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first_result = pool.submit(run, "first", first)
+        try:
+            assert locked.wait(5), "first operation did not acquire its lock"
+            second_result = pool.submit(
+                run, "second", "revoke" if first == "detach" else "detach"
+            )
+            assert second_started.wait(5)
+            deadline = time.monotonic() + 5
+            while True:
+                with transaction() as conn:
+                    blockers = conn.execute(
+                        "SELECT pg_blocking_pids(%s) AS pids", (pids["second"],)
+                    ).fetchone()["pids"]
+                if pids["first"] in blockers:
+                    break
+                assert time.monotonic() < deadline, "second operation did not wait"
+                time.sleep(0.01)
+        finally:
+            release.set()
+        results = (first_result.result(timeout=10), second_result.result(timeout=10))
+
+    assert results == (True, first == "detach")
+    assert IdentityStore(api.db).tenant(target_id).access_level == "pending"
+    assert members.members(project.id) == []
+    with pytest.raises(NotFound):
+        RunnerStore(api.db, admin.workspace_id).runner(attached.shadow_id)
+    assert RunnerStore(api.db, target.workspace_id).runner(source.id)
+    with transaction() as conn:
+        assert conn.execute("SELECT 1 FROM project_runners").fetchone() is None
+        audits = conn.execute(
+            "SELECT action, tenant_id FROM audit_log "
+            "WHERE action IN ('project.runner.detached', 'project.member.revoked', "
+            "'platform.access.revoked') ORDER BY id"
+        ).fetchall()
+    assert [row["action"] for row in audits] == [
+        "project.runner.detached",
+        "project.member.revoked",
+        "platform.access.revoked",
+    ]
+    assert str(audits[0]["tenant_id"]) == (target_id if first == "detach" else actor_id)
+    AdmissionStore(api.db).admit(801, admin_tenant_id=actor_id)
+    assert members.members(project.id) == []
+    assert (
+        runners.serving(project.id, viewer_tenant_id=actor_id, online_window=60) == []
+    )
+
+
 @pytest.mark.parametrize("boundary", ["registration-check", "tenant-upsert"])
 def test_sign_in_past_registration_check_preserves_revocation(
     api, monkeypatch, boundary
