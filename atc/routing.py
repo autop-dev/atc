@@ -70,6 +70,19 @@ def flow_route(cfg: ProjectConfig, flow: str) -> dict[str, Any]:
             raise Rejected(
                 f"pre-review disabled ({reason or 'not configured for this project'})"
             )
+        effort = res.pre_review_effort(cfg)
+
+        def tier_wire(tier: res.AgentConfig) -> dict[str, Any]:
+            return {**tier.wire(), "effort": effort}
+
+        return {
+            "flow": flow,
+            "full": tier_wire(full),
+            "cheap": None,
+            "fallbacks": [tier_wire(f) for f in res.fallback_configs(cfg, flow)],
+            "open_circuits": [],
+            "timeout_seconds": None,
+        }
     elif flow in {"retro", "epic_human_followups"}:
         # C11: Claude is tool-free; Codex runs without an execution environment.
         # Neither analyst may use coding tiers or provider fallbacks (the

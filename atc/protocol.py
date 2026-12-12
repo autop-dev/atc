@@ -88,7 +88,9 @@ PROTOCOL_MIN = 16
 #      release-ready (control spec 098).
 # 36 — authoring_turn results may carry items[].assignees (control spec 099);
 #      not gated.
-PROTOCOL_MAX = 36
+# 37 — pre_review routes carry provider-independent effort and no cheap tier
+#      (control spec 101 US1).
+PROTOCOL_MAX = 37
 
 # The lowest negotiated version at which a runner understands each
 # wire-visible feature. A job that needs one says so in its packet
@@ -150,6 +152,9 @@ EPIC_CONTEXT = 28
 COMMENT_INTERPRET = 29
 # Optional pre_review coverage fields; older peers keep today's behaviour.
 PRE_REVIEW_COVERAGE = 30
+# Below it a runner does not understand universal pre-review effort or the
+# built-in pre-review contract (control spec 101).
+PRE_REVIEW_BUILTIN = 37
 # A runner below 31 refuses an epic packet without an epic/ base.
 EPIC_DIRECT = 31
 # pr_review packets may carry the pinned `spec`; never a min_protocol (C90).

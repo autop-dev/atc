@@ -27,6 +27,7 @@ from atc.protocol import (
     EPIC_FINDINGS,
     GIT_IDENTITY,
     HUMAN_FOLLOWUPS,
+    PRE_REVIEW_BUILTIN,
     PRE_REVIEW_COVERAGE,
     PROJECT_AUDIT,
     PROTOCOL_MAX,
@@ -163,7 +164,7 @@ def test_disjoint_protocol_is_426_with_ranges_only(runner_world):
     assert _job_state(alice, job["id"]) == "queued"
 
 
-def test_protocol_maximum_is_36_and_minimum_unchanged():
+def test_protocol_maximum_is_37_and_minimum_unchanged():
     """Spec 027 FR-007 raised the floor to 16, the claim reply's
     `git_identity`; control spec 023 took 17 (post-release analysis); spec 029
     took 18, the runtime login state; control spec 035 took 19, the
@@ -175,7 +176,8 @@ def test_protocol_maximum_is_36_and_minimum_unchanged():
     packets use the next version, 33; spec 086's optional Autop-blocker
     evidence and spec 087's runner tool reports raised the ceiling to 34;
     control spec 098's release-ready blocker policy raised it to 35; control
-    spec 099's additive authoring assignees raise the maximum to 36. The
+    spec 099's additive authoring assignees raised the maximum to 36; control
+    spec 101's pre-review contract raises it to 37. The
     history below it (service information 8, DECISIONS.md S005; the spec on
     pre-review and PR repairs 13, C39; the approval gate 14, control spec 018;
     the ci_fix classification 15, control spec 020) is still what every
@@ -189,7 +191,7 @@ def test_protocol_maximum_is_36_and_minimum_unchanged():
     assert EPIC_DIRECT == 31
     assert REVIEW_SPEC == 32
     assert READ_REPOS == 33
-    assert PROTOCOL_MAX == 36
+    assert PROTOCOL_MAX == PRE_REVIEW_BUILTIN == 37
     assert READY_BLOCKER == 35
     assert RUNNER_TOOLS == AUTOP_BLOCKERS == 34
     assert AUTHORING == 23
@@ -266,31 +268,44 @@ def test_claim_below_35_is_not_offered_a_ready_blocker_job(runner_world):
     assert claimed["protocol"] == READY_BLOCKER
 
 
-def test_protocol_29_runner_claims_an_ungated_pre_review(api):
+def test_pre_review_claim_requires_protocol_37(api):
     from tests.test_verdicts import APP, PRE_CONFIG, SHA, World
 
     api.fake.add_pull("acme/app", 12, sha=SHA, draft=True, labels=())
     world = World(api, PRE_CONFIG)
     registered = world.runner.register(
-        protocol_max=29,
+        protocol_max=36,
         repos_ready=["acme/app", "acme/control"],
         runtimes_ready=["claude"],
     )
     assert registered.status_code == 200, registered.text
-    assert registered.json()["protocol"] == 29
+    assert registered.json()["protocol"] == 36
     # Build the real packet, including the repair route required at claim.
     queued = world.who.post(
         world.who.ws(f"/projects/{world.project}/jobs"),
         json={"kind": "pre_review", "repo_id": APP["id"], "pr": 12},
     )
     assert queued.status_code == 201, queued.text
-    response = world.runner.claim(protocol_max=29)
+    response = world.runner.claim(protocol_max=36)
+    assert response.status_code == 200, response.text
+    assert response.json()["job"] is None
+    assert _job_state(world.who, queued.json()["id"]) == "queued"
+
+    registered = world.runner.register(
+        protocol_max=37,
+        repos_ready=["acme/app", "acme/control"],
+        runtimes_ready=["claude"],
+    )
+    assert registered.status_code == 200, registered.text
+    assert registered.json()["protocol"] == 37
+    response = world.runner.claim(protocol_max=37)
     assert response.status_code == 200, response.text
     claimed = response.json()["job"]
     assert claimed is not None, response.text
     assert claimed["job_id"] == queued.json()["id"]
     assert claimed["kind"] == "pre_review"
-    assert claimed["protocol"] == 29 and "min_protocol" not in claimed["packet"]
+    assert claimed["protocol"] == 37
+    assert claimed["packet"]["min_protocol"] == 37
     assert claimed["packet"]["skip_files"] == []
 
 
