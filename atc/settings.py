@@ -204,7 +204,8 @@ class Settings:
     # exhausted provider route is skipped when the runtime gave no reset time.
     provider_cooldown_seconds: int = 900
     # None: anyone may register. A set: only these lowercased logins may create
-    # a tenant; everyone else is waitlisted (D99). Existing tenants always sign in.
+    # an approved tenant; everyone else is waitlisted (D99). Pending tenants stay
+    # waitlisted even when their login is listed.
     signup_allowlist: frozenset[str] | None = None
     # The deployed commit (compose passes ATC_TAG as ATC_BUILD); empty locally.
     build: str = ""

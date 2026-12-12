@@ -246,8 +246,9 @@ def validate(
     template: str | None = None,
     expected_head: str | None = None,
     expected_review_target: int | None = None,
+    notice_only: bool = False,
 ) -> GuardResult:
-    """Re-read live authority and policy; unknown state always refuses."""
+    """Re-read authority; a timeout notice needs no target policy or work grant."""
     if template is not None and template not in TEMPLATES:
         return _refused(source, "unsupported_request")
     if template == "review_fix_review" and source.target_kind != "pr":
@@ -260,9 +261,19 @@ def validate(
             svc.github, reads.token, reads.repo, source.author, strict=True
         ):
             return _refused(source, "access_denied")
-        found_source = _source(reads, source)
+        try:
+            found_source = _source(reads, source)
+        except GitHubError as exc:
+            if exc.status == 404:
+                return _refused(source, "source_unavailable", superseded=True)
+            raise
         if not _source_is_current(source, found_source):
             return _refused(source, "source_changed", superseded=True)
+        if notice_only:
+            # Only the canonical policy-unavailable refusal uses this path.
+            # Source identity, write access and project coverage still apply;
+            # no work capability is granted when target policy is unreadable.
+            return GuardResult(source=source)
 
         target = issues.issue(svc.github, reads.token, reads.repo, source.number)
         is_pr = "pull_request" in target
@@ -271,6 +282,8 @@ def validate(
         held = implementation_hold.check(
             svc.github, reads.token_for_repo, reads.repo, source.number
         )
+        if held == implementation_hold.UNKNOWN:
+            return _refused(source, "policy_unavailable")
         if held:
             # Direct role mentions deliberately remain available on a PR held
             # by `needs-human` (D94). Keep that case distinguishable for the
@@ -288,7 +301,7 @@ def validate(
                     else "policy_hold"
                 ),
             )
-        if _parent_hold(reads, source.number):
+        if not is_pr and _parent_hold(reads, source.number):
             return _refused(source, "policy_hold")
 
         actions = ["explain"]
@@ -375,11 +388,9 @@ def validate(
             target_head=head,
             review_target=review_target,
         )
-    except GitHubError as exc:
-        return _refused(
-            source,
-            "source_unavailable" if exc.status == 404 else "policy_unavailable",
-            superseded=exc.status == 404,
-        )
+    except github_reads.HiddenParent:
+        return _refused(source, "source_unavailable", superseded=True)
+    except GitHubError:
+        return _refused(source, "policy_unavailable")
     except (Rejected, TypeError, ValueError):
         return _refused(source, "policy_unavailable")

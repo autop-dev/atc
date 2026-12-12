@@ -8,6 +8,7 @@ import datetime as dt
 from typing import Any, Literal
 
 APPS: tuple[str, ...] = ("atc", "coder", "reviewer")
+PROTECTED_ADMIN_GITHUB_USER_ID = 14872445
 
 
 @dataclasses.dataclass(frozen=True)
@@ -17,6 +18,7 @@ class Tenant:
     login: str
     name: str | None
     avatar_url: str | None
+    access_level: Literal["pending", "member", "admin"]
 
 
 @dataclasses.dataclass(frozen=True)

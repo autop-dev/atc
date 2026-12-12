@@ -3,6 +3,93 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #25 — order revocation cleanup across workspace access kinds
+
+### 2026-12-12 — Use one workspace order for membership and Viewer cleanup
+
+For spec 097 FR-008, read both grant sets under the target tenant lock, then
+visit their combined workspace ids in ascending order, retaining project-id
+order within each workspace. Keep the existing member and Viewer revoke paths
+and their transaction, detach and audit behavior. The tenant lock prevents
+concurrent grants from changing the cleanup sets.
+
+Rejected: separate sorted passes for memberships and Viewers, because two
+accounts with opposite access kinds in the same two workspaces still acquire
+workspace locks in opposite orders. Compatible tenant locks alone cannot
+prevent that cycle. Two-connection regressions pause after the first cleanup,
+observe the competing revocation blocked, then require both revocations to
+commit with all grants removed and exactly one audit per transition. Both
+starting accounts are covered, including reapproval without restored access.
+PostgreSQL execution remains reserved for the declared CI gate.
+
+Superseded the same day: the merged loop still crossed on projects within one
+workspace, so revocation now pre-locks all its projects, then all its
+workspaces (see "Lock tenants with NO KEY UPDATE, not UPDATE" below). The
+two-connection regressions above are kept and pass under that order.
+
+## Issue #25 — serialize member runner detach with revocation
+
+### 2026-12-12 — Lock the detach audit actor before the project
+
+For spec 097 FR-008, runner detach takes the audit actor's tenant key-share
+lock before locking the project, matching attachment and the tenant-first
+revocation order. Rejected: keeping project-first locking and relying on the
+audit insert's implicit foreign-key lock, which can deadlock against a
+revocation holding the member's tenant lock while waiting for that project.
+
+Two-connection regressions cover detach-first and revoke-first execution,
+observed lock blocking, exactly one detach audit, completed revocation,
+preserved source runners, and no restored attachment on reapproval.
+PostgreSQL execution remains reserved for the declared CI gate.
+
+## Issue #25 — serialize sessions and Viewer grants with revocation
+
+### 2026-12-12 — Lock tenants with NO KEY UPDATE, not UPDATE
+
+Every tenant row lock that serializes with platform revocation (revocation,
+level changes, project-member grants by id or login, Viewer changes, session
+creation, approval) now takes `FOR NO KEY UPDATE`. Those operations still
+exclude each other, because the mode conflicts with itself. It no longer
+conflicts with the `FOR KEY SHARE` lock that PostgreSQL takes for every
+foreign-key insert that references the tenant. Review rounds kept finding
+one more path that held a project lock and then inserted a row naming the
+member's tenant (runner attach, then runner detach's audit row), which
+deadlocked against revocation's tenant-then-project order. With the weaker
+mode a foreign-key reference can never wait on revocation, so the whole
+class goes away, including two admins revoking each other at once. Revocation's own
+`UPDATE tenants` changes no key column and takes the same mode, so it never
+upgrades. Rejected: keeping `FOR UPDATE` and reordering each path to take
+the tenant first, because every new audit or foreign-key insert under a
+project lock would have reopened the deadlock.
+
+Revocation's cleanup then locks every affected project and then every affected
+workspace, each in id order, before revoking memberships and Viewer grants.
+Locking them per cleanup loop let two revocations crossing workspaces
+(A a member in X and Viewer in Y, B the reverse) take X and Y in opposite
+orders. The global order is tenant, then projects, then workspaces. A grant
+takes one project and then its workspace, and a Viewer change takes one
+workspace, so neither can form a cycle with it. Rejected: one merged loop
+sorted by workspace, because the membership statement locks a project before
+its workspace and two revocations in one workspace could still cross on
+projects.
+
+### 2026-12-12 — Recheck access under the tenant lock
+
+For spec 097 FR-008, session creation locks the tenant and checks its current
+level in the insertion transaction. A refused creation returns the existing
+OAuth waitlist response without a session cookie or sign-in audit. Viewer
+changes acquire the target tenant lock before the workspace lock; grants
+reject Pending targets, while revocation can still remove their existing
+grants. Rejected: relying on the callback's tenant snapshot or an unlocked
+Viewer eligibility check, because revocation can commit before either insert.
+
+Regression coverage checks the post-upsert callback interleaving and both
+transaction orderings for session creation and new/existing Viewer grants,
+including reapproval. PostgreSQL execution is reserved for the declared CI
+gate. The pinned plan's console quickstart requires an interactive browser
+and a person; it is not attempted in this headless backend repair.
+Visual verification: pending human.
+
 ## Issue #22 — exercise the production Git transport allowlist
 
 ### 2026-12-06 — Serve the seam origin over loopback HTTPS
@@ -3075,3 +3162,46 @@ miss future pre-review failures and duplicate runner semantics; changing the
 runner protocol, because the plane already receives the public note; and
 changing the verdict-cap comment, which is existing reviewer workflow outside
 this issue.
+
+
+## Issue #43 — publish bounded policy refusals
+
+### 2026-12-12 — Revalidate timeout notices without unreadable target policy
+
+Only the current revision's canonical `policy_unavailable` refusal may skip
+GitHub target-policy reads at publication. It still requires live project and
+repository coverage, author write access, and an unchanged source. This path
+grants no work capabilities. Rejected: accepting any unavailable guard result,
+which could publish after source or access verification failed; and rerunning
+all target-policy reads for the notice, which repeats the failure it reports
+and leaves the thread silent (FR-003).
+
+Treat `implementation_hold.UNKNOWN` as unavailable in the unified comment
+guard, retaining the helper's fail-closed result for its other callers. This
+preserves bounded retries for dependency-read failures, including 404 (FR-005),
+instead of presenting an unverified hold as a confirmed policy refusal.
+
+### 2026-12-12 — CI repair: distinguish the PR from its worked issue
+
+The new permission-split seam fixture gave PR #12 the head `feat/issue-12`.
+The review builder correctly treats that branch as work on issue #12 and
+checks its native parent, causing the no-PR-parent-read assertion to fail.
+Use issue #7 as the worked issue of PR #12, seed its readable issue view,
+and assert that its parent is checked while the PR's parent is never read.
+Keep the exact queued-review and head-SHA assertions and the permission
+split fake unchanged. Rejected: removing the parent-read assertion or changing
+production epic routing, which would lose acceptance coverage or weaken
+existing issue-parent constraints. PostgreSQL execution remains CI-only under
+the repository gate declaration.
+
+### 2026-12-12 — CI repair: bind the timeout fixture to its PR head
+
+All three PostgreSQL shards failed the PR cases of the bounded-refusal test
+before validation: the fixture seeded a pull request at `SHA` but created its
+request without that head. Pass the seeded SHA to the existing request helper,
+as other PR recovery tests do, so the real coordinator accepts the sequence
+and the test reaches the persistent dependency failure. Keep every refusal,
+exactly-once publication, terminal-state, and no-work assertion unchanged.
+Rejected: relaxing the coordinator's verified-head requirement or assertions;
+the failure is incomplete test setup, not a product-policy defect. PostgreSQL
+execution remains CI-only under the repository gate declaration.

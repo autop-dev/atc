@@ -697,7 +697,8 @@ class FakeGitHub(
         token = f"ghs_{installation_id}_{next(self._n)}"
         self.inst_tokens[token] = installation_id
         self.token_repositories[token] = body.get("repository_ids")
-        self.token_permissions[token] = dict(body.get("permissions") or {})
+        if "permissions" in body:
+            self.token_permissions[token] = dict(body.get("permissions") or {})
         self.minted.append({"installation_id": installation_id, **body})
         expires = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
         return httpx.Response(
@@ -877,6 +878,19 @@ class FakeGitHub(
                     "full_name": repo,
                     "default_branch": self.repo_default_branch.get(repo, "main"),
                 },
+            )
+        permissions = self.token_permissions.get(bearer or "")
+        if (
+            permissions is not None
+            and permissions.get("issues") in {"read", "write"}
+            and permissions.get("pull_requests") not in {"read", "write"}
+            and len(parts) in {6, 7}
+            and parts[4] == "issues"
+            and (repo, int(parts[5])) in self.pulls
+            and (len(parts) == 6 or parts[6] == "parent")
+        ):
+            return httpx.Response(
+                403, json={"message": "Resource not accessible by integration"}
             )
         if len(parts) == 6 and parts[4] == "issues":
             found = self.issues.get((repo, int(parts[5])))
