@@ -35,6 +35,15 @@ def test_implement_packet_defers_pre_review_until_after_draft_creation(api, alic
     packet = row["packet"]
     assert packet["min_protocol"] == 10
     assert "pre_review" not in packet
+    # C101: the runner drops the coder's own dedicated code review.
+    assert packet["pre_review_follows"] is True
+
+
+def test_implement_packet_without_pre_review_keeps_the_full_self_review(api, alice):
+    who, project = alice
+    api.fake.issues[("acme/app", 7)] = {"number": 7, "body": "Do the thing"}
+    _, row = _packet(api, who, project)
+    assert "pre_review_follows" not in row["packet"]
 
 
 def test_implementation_requires_new_protocol_but_only_the_coder_runtime(api, alice):

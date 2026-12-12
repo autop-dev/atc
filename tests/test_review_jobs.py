@@ -790,7 +790,7 @@ def test_pre_review_packet_keys_unchanged(api):
         "min_protocol",
     }
     assert row["packet"]["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 37)
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 38)
 
 
 def test_pre_review_packet_carries_the_final_reviews_skip_files(api):

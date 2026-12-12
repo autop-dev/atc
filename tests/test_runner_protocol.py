@@ -191,7 +191,7 @@ def test_protocol_maximum_is_37_and_minimum_unchanged():
     assert EPIC_DIRECT == 31
     assert REVIEW_SPEC == 32
     assert READ_REPOS == 33
-    assert PROTOCOL_MAX == PRE_REVIEW_BUILTIN == 37
+    assert PRE_REVIEW_BUILTIN == 37 < PROTOCOL_MAX == 38
     assert READY_BLOCKER == 35
     assert RUNNER_TOOLS == AUTOP_BLOCKERS == 34
     assert AUTHORING == 23
