@@ -172,8 +172,8 @@ def session_dbname(
 ) -> str | None:
     """The database this session owns, or None to reuse the configured one.
 
-    A runner that offers a shared test PostgreSQL (runner
-    `deploy/compose.testdb.yml`) can run two atc jobs against the same server
+    A runner that offers a shared test PostgreSQL (the runner
+    `test_postgres` setting) can run two atc jobs against the same server
     at once. Each job's names carry a stable hash of its job directory, so one
     job's `DROP DATABASE ... WITH (FORCE)` can never reach another's. Local
     runs (no job directory) keep the historical names.

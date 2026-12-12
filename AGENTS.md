@@ -202,7 +202,7 @@ pytest-xdist workers, each migrating its own `<dbname>_gwN` database on the
 same server (about 1.5 min instead of 9); `-n 0` runs serially against the
 configured database. Inside an Autop job every name also carries a hash of the job
 directory and the job drops its databases at session end, so concurrent jobs
-sharing a runner's test server (runner `deploy/compose.testdb.yml`, C99)
+sharing a runner's test server (the runner `test_postgres` setting, C99)
 never touch each other's. An older `.venv` without pytest-xdist rejects `-n`:
 reinstall `requirements-dev.txt`. Locally:
 
