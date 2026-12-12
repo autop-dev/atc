@@ -15,6 +15,7 @@ leaving developer and CI environments unchanged.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
 import sys
@@ -166,14 +167,35 @@ _TENANT_TABLES = (
 )
 
 
+def session_dbname(
+    base: str | None, worker: str | None, job_dir: str | None
+) -> str | None:
+    """The database this session owns, or None to reuse the configured one.
+
+    A runner that offers a shared test PostgreSQL (the runner
+    `test_postgres` setting) can run two atc jobs against the same server
+    at once. Each job's names carry a stable hash of its job directory, so one
+    job's `DROP DATABASE ... WITH (FORCE)` can never reach another's. Local
+    runs (no job directory) keep the historical names.
+    """
+    job = "j" + hashlib.sha256(job_dir.encode()).hexdigest()[:10] if job_dir else None
+    parts = [part for part in (job, worker) if part]
+    if not parts:
+        return None
+    return "_".join([base or "atc_test", *parts])
+
+
 @pytest.fixture(scope="session")
-def migrated_url() -> str:
+def migrated_url():
     """Rebuild a disposable database from the migrations once per session.
 
     Under pytest-xdist (pytest.ini runs `-n auto`) every worker gets its own
     database, `<dbname>_<worker>`, created on the same server: workers share
     nothing, so the `db` fixture's reset can never wipe another worker's rows
-    mid-test. A serial run (`-n 0`) keeps using the configured database itself.
+    mid-test. A serial local run (`-n 0`) keeps using the configured database
+    itself. Inside an Autop job every name also carries the job's hash
+    (`session_dbname`), and the job's databases are dropped when the session
+    ends so a long-lived runner server does not accumulate them.
     """
     if not TEST_DATABASE_URL:
         pytest.skip("set ATC_TEST_DATABASE_URL to run store tests")
@@ -182,21 +204,26 @@ def migrated_url() -> str:
 
     from atc.db.migrate import migrate
 
-    worker = os.environ.get("PYTEST_XDIST_WORKER")
-    if worker:
-        params = conninfo_to_dict(TEST_DATABASE_URL)
-        params["dbname"] = f"{params.get('dbname') or 'atc_test'}_{worker}"
+    params = conninfo_to_dict(TEST_DATABASE_URL)
+    dbname = session_dbname(
+        params.get("dbname"), os.environ.get("PYTEST_XDIST_WORKER"), UNDONE_JOB_DIR
+    )
+    if dbname:
+        params["dbname"] = dbname
         url = make_conninfo(**params)
         with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as admin:
-            admin.execute(f'DROP DATABASE IF EXISTS "{params["dbname"]}" WITH (FORCE)')
-            admin.execute(f'CREATE DATABASE "{params["dbname"]}"')
+            admin.execute(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)')
+            admin.execute(f'CREATE DATABASE "{dbname}"')
     else:
         url = TEST_DATABASE_URL
         with psycopg.connect(url, autocommit=True) as conn:
             conn.execute("DROP SCHEMA public CASCADE")
             conn.execute("CREATE SCHEMA public")
     migrate(url)
-    return url
+    yield url
+    if dbname and UNDONE_JOB_DIR:
+        with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)')
 
 
 @pytest.fixture(scope="session")

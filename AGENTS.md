@@ -200,7 +200,10 @@ CI against a PostgreSQL container started behind the Docker Hub mirror
 (`scripts/ci_docker_mirror.sh`, #109). `pytest.ini` runs the suite on up to four
 pytest-xdist workers, each migrating its own `<dbname>_gwN` database on the
 same server (about 1.5 min instead of 9); `-n 0` runs serially against the
-configured database. An older `.venv` without pytest-xdist rejects `-n`:
+configured database. Inside an Autop job every name also carries a hash of the job
+directory and the job drops its databases at session end, so concurrent jobs
+sharing a runner's test server (the runner `test_postgres` setting, C99)
+never touch each other's. An older `.venv` without pytest-xdist rejects `-n`:
 reinstall `requirements-dev.txt`. Locally:
 
 ```sh
