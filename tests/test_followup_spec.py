@@ -4,7 +4,8 @@
 `pre_review`, `ci_fix`, `conflict_fix`, `address_review`, `apply_suggestion`
 and `address_issue_comment` ship the worked issue's `spec` — implement's
 object, declared inputs included — read from the control repo at the issue's
-current pin, and only a runner at `protocol.REPAIR_SPEC` may claim them.
+current pin, and require at least `protocol.REPAIR_SPEC`. Pre-review also
+requires `protocol.PRE_REVIEW_BUILTIN`, even without a pinned spec.
 """
 
 from __future__ import annotations
@@ -180,7 +181,10 @@ def test_a_followup_ships_the_implement_spec_with_declared_inputs(api, world, ki
     assert files["inputs/tower.svg"].encode() == SVG
     assert files["contracts/content.md"].encode() == CONTRACT
     assert packet["spec"]["ref_line"] == SPEC_LINE
-    assert packet["min_protocol"] == protocol.REPAIR_SPEC
+    expected_protocol = (
+        protocol.PRE_REVIEW_BUILTIN if kind == "pre_review" else protocol.REPAIR_SPEC
+    )
+    assert packet["min_protocol"] == expected_protocol
     # Each document and declared input, read in the control repo at the pin.
     _pinned_reads(
         api,
@@ -292,7 +296,7 @@ def test_pre_review_reads_the_issue_the_pr_closes_over_the_named_one(api, world)
         {"kind": "pre_review", "repo_id": APP["id"], "number": 12, "issue": 8},
     )
     assert closing.packet["spec"]["ref_line"] == SPEC_LINE
-    assert closing.packet["min_protocol"] == protocol.REPAIR_SPEC
+    assert closing.packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
     _pinned_reads(api, SHA, DOCUMENTS)
     api.fake.add_pull("acme/app", 15, sha=PR_SHA, ref="feat/y", body="Closes #8")
     unpinned = followups.build(
@@ -300,7 +304,8 @@ def test_pre_review_reads_the_issue_the_pr_closes_over_the_named_one(api, world)
         record,
         {"kind": "pre_review", "repo_id": APP["id"], "number": 15, "issue": 7},
     )
-    assert "spec" not in unpinned.packet and "min_protocol" not in unpinned.packet
+    assert "spec" not in unpinned.packet
+    assert unpinned.packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
     api.fake.add_pull("acme/app", 17, sha=PR_SHA, ref="feat/w", body="")
     named = followups.build(
         svc,
@@ -308,10 +313,12 @@ def test_pre_review_reads_the_issue_the_pr_closes_over_the_named_one(api, world)
         {"kind": "pre_review", "repo_id": APP["id"], "number": 17, "issue": 7},
     )
     assert named.packet["spec"]["ref_line"] == SPEC_LINE
+    assert named.packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
     unnamed = followups.build(
         svc, record, {"kind": "pre_review", "repo_id": APP["id"], "number": 17}
     )
-    assert "spec" not in unnamed.packet and "min_protocol" not in unnamed.packet
+    assert "spec" not in unnamed.packet
+    assert unnamed.packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -348,7 +355,10 @@ def test_an_unpinned_issue_builds_the_followup_as_before(api, world, kind):
     api.fake.issues[("acme/app", 7)]["body"] = "Plain issue, no pin."
     packet = _built(api, who, project, kind)
     assert "spec" not in packet or packet["spec"] is None
-    assert "min_protocol" not in packet
+    if kind == "pre_review":
+        assert packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
+    else:
+        assert "min_protocol" not in packet
     assert not any(
         p.startswith("/repos/acme/control/contents/") for p in _contents_reads(api)
     )
