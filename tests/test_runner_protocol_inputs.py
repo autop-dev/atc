@@ -38,9 +38,10 @@ def test_the_range_keeps_every_earlier_feature_gate():
     # 32, spec 079 took 33 (read-only sibling repositories), and specs 086/087
     # took 34 (optional Autop-blocker outcome evidence and runner tool reports),
     # spec 098 took 35 (release-ready blockers), spec 099 took 36 (optional
-    # authoring item assignees, not gated), and spec 101 took 37
-    # (provider-independent pre-review effort and built-in review contract).
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 37)
+    # authoring item assignees, not gated), spec 101 took 37
+    # (provider-independent pre-review effort and built-in review contract),
+    # and C101 took 38 (optional pre_review_follows, not gated).
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 38)
     assert protocol.EPIC_DIRECT == 31
     assert protocol.REVIEW_SPEC == 32
     assert protocol.READ_REPOS == 33

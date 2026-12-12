@@ -90,7 +90,10 @@ PROTOCOL_MIN = 16
 #      not gated.
 # 37 — pre_review routes carry provider-independent effort and no cheap tier
 #      (control spec 101 US1).
-PROTOCOL_MAX = 37
+# 38 — implement packets carry pre_review_follows when a configured pre-review
+#      reviews the draft: the coder skips its own dedicated code review
+#      (control C101). Not gated: an older runner keeps the full self-review.
+PROTOCOL_MAX = 38
 
 # The lowest negotiated version at which a runner understands each
 # wire-visible feature. A job that needs one says so in its packet

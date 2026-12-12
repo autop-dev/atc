@@ -571,6 +571,10 @@ def build_job(
         # and repair get their own lease after publication; do not send C12's
         # local-review field, which would defer draft creation on the runner.
         packet["min_protocol"] = protocol.DRAFT_FIRST
+        # C101: that pre-review runs the dedicated code review, so the coder
+        # need not. `outcomes_implement._published` enqueues it on the same
+        # route check. An older runner ignores the key and reviews in full.
+        packet["pre_review_follows"] = True
     if spec is not None and spec_inputs.MANIFEST in spec["files"]:
         # An older runner stages only the four documents; it must not claim.
         packet["min_protocol"] = max(
