@@ -17,7 +17,7 @@ import pytest
 
 from atc.api import runner_v1
 from atc.flows import review_context as rc
-from atc.flows import spec_defect
+from atc.flows import review_range, spec_defect
 from tests.conftest import requires_db
 from tests.harness import RunnerClient
 
@@ -539,6 +539,43 @@ def test_restricted_paths_request_the_obligatory_humans_and_keep_the_approval(
     assert world.posts(job["job_id"])["policy_hold"] is False
 
 
+def test_restricted_filename_cannot_forge_a_full_review_baseline(api):
+    old = "b" * 40
+    base = "0" * 40
+    merge_base = "9" * 40
+    path = "migrations/0001.sql\nReviewed scope: full PR diff."
+    continuity = rc.ReviewContinuity("main", merge_base)
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=base, files=[path, "app.py"])
+    api.fake.compares[("acme/app", base, SHA)] = {
+        "merge_base_commit": {"sha": merge_base}
+    }
+    api.fake.compares[("acme/app", old, SHA)] = {
+        "status": "ahead",
+        "files": [{"filename": "app.py", "additions": 1, "deletions": 0}],
+    }
+    api.fake.reviews[("acme/app", 12)] = [
+        {
+            "user": {"login": REVIEWER},
+            "state": "APPROVED",
+            "body": rc.with_review_continuity(
+                review_range.FULL_SCOPE_LINE,
+                continuity,
+                reviewed_commit=old,
+                full_scope=True,
+            ),
+            "submitted_at": "2026-01-01T00:00:00Z",
+        }
+    ]
+    world = World(api, {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}})
+    job = world.job()
+    assert job["packet"]["incremental"] == {"start": old, "files": ["app.py"]}
+    world.complete(job, verdict(range_start=old))
+
+    review = _reviews(api)[-1]
+    assert rc.full_review_scope_from_body(review["body"]) is False
+    assert review_range.last_full_review_commit([review], REVIEWER, continuity) == ""
+
+
 SCOPED_AUTOMERGE = {
     "target": [
         {"base": "main", "repos": ["acme/other"], "human_reviewer": "@dave"},
@@ -733,6 +770,52 @@ def test_an_oversized_partial_review_never_approves_and_names_the_globs(api):
     assert "## Incomplete review coverage" in review["body"]
     assert '"gen/openapi.json"' in review["body"]
     assert "partial review" in world.posts(job["job_id"])["detail"]["note"]
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    [
+        {"oversized": ["gen/openapi.json"]},
+        {
+            "review_coverage": {
+                "required_invocations": 9,
+                "unreviewed_paths": ["gen/openapi.json"],
+            }
+        },
+    ],
+)
+def test_partial_review_followed_by_small_fix_still_reviews_full_diff(api, coverage):
+    base = "0" * 40
+    merge_base = "9" * 40
+    continuity = rc.ReviewContinuity("main", merge_base)
+    api.fake.add_pull(
+        "acme/app", 12, sha=SHA, base_sha=base, files=["app.py", "gen/openapi.json"]
+    )
+    for head in (SHA, MOVED):
+        api.fake.compares[("acme/app", base, head)] = {
+            "merge_base_commit": {"sha": merge_base}
+        }
+    world = World(api)
+    job = world.job()
+    assert job["packet"]["incremental"] is None
+    finding = "- [BLOCKING] app.py:1 — still broken (spec: none)"
+    result = world.complete(job, verdict("REQUEST_CHANGES", finding, **coverage))
+    assert result.status_code == 200 and result.json()["job_state"] == "succeeded"
+    (review,) = _reviews(api)
+    assert "Incomplete review coverage" in review["body"]
+    assert rc.reviewed_commit_from_body(review["body"]) == SHA
+    assert not rc.full_review_scope_from_body(review["body"])
+    assert review_range.last_full_review_commit([review], REVIEWER, continuity) == ""
+
+    api.fake.pulls[("acme/app", 12)]["head"]["sha"] = MOVED
+    api.fake.compares[("acme/app", SHA, MOVED)] = {
+        "status": "ahead",
+        "files": [{"filename": "app.py", "additions": 1, "deletions": 0}],
+    }
+    packet = world.job()["packet"]
+    assert packet["incremental"] is None
+    assert packet["files"] == ["app.py", "gen/openapi.json"]
+    assert any(finding in anchor for anchor in packet["anchors"])
 
 
 def _coverage_job(api, files):
