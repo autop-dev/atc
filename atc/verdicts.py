@@ -217,7 +217,7 @@ def process(
                     result.summary()
                     if final_verification
                     else _row_detail(result)
-                    if result.rulings is not None
+                    if scope.job.kind == "pr_review" or result.rulings is not None
                     else None
                 ),
             )
@@ -281,9 +281,12 @@ def _no_verdict_note(block: Mapping[str, Any]) -> str:
 
 
 def _row_detail(result: Posted) -> dict[str, Any]:
-    if result.rulings is None:
-        return {"note": result.note}
-    return {"note": result.note, "rulings": result.rulings}
+    detail: dict[str, Any] = {"note": result.note}
+    if result.spec_defect_hold:
+        detail["spec_defect_hold"] = True
+    if result.rulings is not None:
+        detail["rulings"] = result.rulings
+    return detail
 
 
 _COUNT_MAX = 1_000_000

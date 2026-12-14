@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import concurrent.futures
-import uuid
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -279,25 +278,25 @@ def test_unified_held_review_starts_no_conditional_repair(unified, api):
         review,
     )
     assert first.job is not None and first.job.kind == "pr_review"
-    with api.db.transaction() as conn:
-        conn.execute(
-            "UPDATE jobs SET state = 'succeeded' WHERE id = %s", (first.job.id,)
-        )
-        conn.execute(
-            "INSERT INTO review_posts (workspace_id, job_id, kind, repo_id, "
-            "pr_number, head_sha, attempt_id, epoch, state, verdict, detail, "
-            "github_ids) VALUES (%s, %s, 'pr_review', %s, 20, %s, %s, 1, "
-            "'posted', 'REQUEST_CHANGES', %s, %s)",
-            (
-                world.workspace_id,
-                first.job.id,
-                APP["id"],
-                SHA,
-                str(uuid.uuid4()),
-                Jsonb({"spec_defect_hold": True}),
-                Jsonb([9001]),
-            ),
-        )
+    claimed = world.runner.claim().json()["job"]
+    assert claimed["job_id"] == first.job.id
+    result = world.report(
+        claimed,
+        {
+            "verdict": {
+                "repo": APP["full_name"],
+                "pr": 20,
+                "head_sha": SHA,
+                "verdict": "REQUEST_CHANGES",
+                "findings": (
+                    "- [BLOCKING] app.py:1 — production hazard (spec: defect)"
+                ),
+                "range_start": None,
+                "oversized": [],
+            }
+        },
+    )
+    assert result.status_code == 200 and result.json()["job_state"] == "succeeded"
 
     observed = comment_observe.observe(store, str(request["id"]), 0)
     assert observed.state == "blocked"

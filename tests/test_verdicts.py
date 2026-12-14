@@ -142,6 +142,7 @@ def test_spec_defect_verdict_posts_notice_and_requests_humans(api):
     assert request["body"] == {"reviewers": ["bob"], "team_reviewers": []}
     posted = world.attempt_outcome(job)["posted"]
     assert posted["spec_defect_hold"] is True
+    assert world.posts(job["job_id"])["detail"]["spec_defect_hold"] is True
 
 
 def test_ordinary_blocking_verdict_has_no_hold(world, api):
@@ -796,6 +797,18 @@ def test_an_ambiguous_github_outage_is_reconciled_not_reposted(world, api):
     assert len(_reviews(api)) == 1
     row = world.posts(job["job_id"])
     assert row["state"] == "posted" and row["github_ids"] == [_reviews(api)[0]["id"]]
+
+
+def test_an_ambiguous_spec_defect_review_reconciles_its_hold(world, api):
+    job = world.job()
+    api.fake.fail_writes = 1  # the held review lands, the answer is lost
+    result = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert result.status_code == 502
+
+    result = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert result.status_code == 200 and result.json()["job_state"] == "succeeded"
+    assert len(_reviews(api)) == 1
+    assert world.posts(job["job_id"])["detail"]["spec_defect_hold"] is True
 
 
 def test_a_paused_project_gets_no_verdict_but_the_report_lands(world, api):
