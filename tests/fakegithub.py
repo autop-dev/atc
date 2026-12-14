@@ -1247,6 +1247,9 @@ class FakeGitHub(
                 "created_at": stamp,
             }
             self.comments.setdefault((repo, number), []).append(comment)
+            self.timelines.setdefault((repo, number), []).append(
+                {**comment, "event": "commented"}
+            )
             response = httpx.Response(201, json=comment)
         elif parts[4] == "issues" and what == "labels":
             if (repo, number) not in self.pulls and (repo, number) not in self.issues:
@@ -1304,6 +1307,20 @@ class FakeGitHub(
                 else httpx.Response(201, json=issue)
             )
         elif parts[4] == "pulls" and what == "requested_reviewers":
+            for key, field, name in (
+                ("reviewers", "requested_reviewer", "login"),
+                ("team_reviewers", "requested_team", "slug"),
+            ):
+                for reviewer in body.get(key, []):
+                    self.timelines.setdefault((repo, number), []).append(
+                        {
+                            "id": next(self._n),
+                            "event": "review_requested",
+                            "actor": user,
+                            field: {name: reviewer},
+                            "created_at": stamp,
+                        }
+                    )
             response = httpx.Response(201, json={})
         else:
             return httpx.Response(404)

@@ -295,10 +295,19 @@ def request_reviewers(
     reason: issues.ReviewReason,
     author: str,
     head: str = "",
+    once_per_head: bool = False,
 ) -> bool:
     # The same @login / org/team translation and explanation as every handoff.
     return issues.request_reviewers(
-        client, token, repo, number, logins, reason=reason, author=author, head=head
+        client,
+        token,
+        repo,
+        number,
+        logins,
+        reason=reason,
+        author=author,
+        head=head,
+        once_per_head=once_per_head,
     )
 
 

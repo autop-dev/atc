@@ -518,6 +518,7 @@ class _Poster:
                         reason=spec_defect.reason(defect_count),
                         author=self.bots["atc"],
                         head=self.sha,
+                        once_per_head=True,
                     )
                     if not requested:
                         log.warning("spec-defect reviewer request refused; continuing")

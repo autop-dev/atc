@@ -3205,3 +3205,23 @@ exactly-once publication, terminal-state, and no-work assertion unchanged.
 Rejected: relaxing the coordinator's verified-head requirement or assertions;
 the failure is incomplete test setup, not a product-policy defect. PostgreSQL
 execution remains CI-only under the repository gate declaration.
+
+
+## Issue #51 — reconcile spec-defect reviewer requests
+
+### 2026-12-14 — Use request events after the head-specific explanation
+
+FR-007 requires one human-review request per head even when GitHub applies
+the request but its response is lost before verdict publication. Opt only
+spec-defect holds into reconciliation against the PR timeline: require the
+ATC-authored explanation for the head and subsequent ATC request events for
+every intended user or team. Completed or removed requests still count;
+a new head has a separate explanation. Missing or truncated timeline evidence
+leaves settlement retryable. Other handoff policies retain their behavior.
+
+Rejected: treating the explanation as completion, which loses requests when
+settlement stops before the POST; checking only active requests, which can
+notify a human again after they already answered; recording success only
+after the POST, which leaves the lost-response window open. This corrects
+the plan's assumption that explanation deduplication also deduplicates the
+request. No runner, schema, or protocol change is required.
