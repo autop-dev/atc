@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 
+from atc.flows import spec_defect
 from tests.conftest import requires_db
 from tests.world import APP, REVIEW_ON, SHA, World
 
@@ -153,3 +154,66 @@ def test_any_keeps_the_mention_gates(api, mention):
     event, payload = _delivery("conversation", "CONTRIBUTOR", mention)
     outcome = send(api, event, payload)
     assert "needs write standing" in outcome and jobs(api) == []
+
+
+def _reviewer_delivery(body, item_id=61):
+    review = {
+        "id": item_id,
+        "state": "changes_requested",
+        "body": body,
+        "user": {"login": "autop-reviewer[bot]", "type": "Bot"},
+        "author_association": "NONE",
+    }
+    return "pull_request_review", {
+        "action": "submitted",
+        "review": review,
+        "pull_request": _pr(),
+    }
+
+
+def _held_review():
+    return {
+        "id": 60,
+        "state": "CHANGES_REQUESTED",
+        "body": f"{spec_defect.MARKER}\n{spec_defect.NOTICE}",
+        "user": {"login": "autop-reviewer[bot]", "type": "Bot"},
+    }
+
+
+def test_reviewer_review_with_hold_marker_starts_no_job(api):
+    world(api, "any")
+    body = f"{spec_defect.MARKER}\n{spec_defect.NOTICE}\n\n- [BLOCKING] bug"
+    event, payload = _reviewer_delivery(body)
+    api.fake.reviews[("acme/app", 12)] = [payload["review"]]
+    outcome = send(api, event, payload)
+    assert "spec-defect hold — waiting for a person's decision" in outcome
+    assert jobs(api) == []
+
+
+def test_reviewer_review_without_marker_starts_repair(api):
+    world(api, "any")
+    body = "- [BLOCKING] app.py:1 — bug (spec: FR-007)"
+    event, payload = _reviewer_delivery(body, 62)
+    api.fake.reviews[("acme/app", 12)] = [payload["review"]]
+    send(api, event, payload)
+    assert jobs(api)[0]["packet"]["source"] == "bot"
+
+
+def test_person_comment_during_hold_starts_repair(api):
+    world(api, "any")
+    api.fake.reviews[("acme/app", 12)] = [_held_review()]
+    event, payload = _delivery("conversation", "MEMBER", "Keep the spec; fix X", 63)
+    api.fake.issue_comment_by_id[("acme/app", 63)] = payload["comment"]
+    send(api, event, payload)
+    packet = jobs(api)[0]["packet"]
+    assert packet["source"] == "human" and packet["feedback"] == "Keep the spec; fix X"
+
+
+def test_person_review_during_hold_starts_repair(api):
+    world(api, "any")
+    event, payload = _delivery("review", "MEMBER", "Change the spec and fix X", 64)
+    api.fake.reviews[("acme/app", 12)] = [_held_review(), payload["review"]]
+    send(api, event, payload)
+    packet = jobs(api)[0]["packet"]
+    assert packet["source"] == "human"
+    assert packet["feedback"] == "Change the spec and fix X"

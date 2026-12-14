@@ -41,6 +41,7 @@ from atc.flows import (
     review_rounds,
     review_runtime,
     rubric,
+    spec_defect,
 )
 from atc.flows import mergepolicy as mp
 from atc.flows import review_context as rc
@@ -66,6 +67,7 @@ class Posted:
     verdict: str | None = None
     github_ids: list[Any] = dataclasses.field(default_factory=list)
     policy_hold: bool = False
+    spec_defect_hold: bool = False
     fail_job: bool = False
     # 307aa9d: the commit-status text of a partial review and its durable,
     # plane-validated coverage record (None: complete coverage).
@@ -83,6 +85,7 @@ class Posted:
             "verdict": self.verdict,
             "github_ids": list(self.github_ids),
             "policy_hold": self.policy_hold,
+            "spec_defect_hold": self.spec_defect_hold,
         }
         if self.description:
             out["description"] = self.description
@@ -194,6 +197,9 @@ def process(
                 "reconciled: already on GitHub",
                 verdict=reconciled_verdict,
                 github_ids=github_ids,
+                spec_defect_hold=any(
+                    spec_defect.held(str(item.get("body") or "")) for item in found
+                ),
                 rulings=kept.get("rulings"),
                 waits_on=reconciled_wait,
                 superseded=any(
@@ -391,6 +397,20 @@ class _Poster:
     def _mark(self, body: str) -> str:
         return f"{body}\n\n{self.marker}"
 
+    def _humans(self, config, pull: Mapping[str, Any]) -> list[str]:
+        humans = config.reviewers_for(self.repo)
+        if humans:
+            return humans
+        # The target policy's human is also a configured reviewer. Resolve
+        # the actual PR target when only that config form was used (PR #8).
+        human = mp.designated_human(
+            config.automerge,
+            (pull.get("base") or {}).get("ref"),
+            (pull.get("head") or {}).get("ref"),
+            repo=self.repo,
+        )
+        return [human] if human else []
+
     # ── pr_review ────────────────────────────────────────────────────────────
 
     def pr_review(self, outcome: str, detail: Mapping[str, Any]) -> Posted:
@@ -470,6 +490,41 @@ class _Poster:
             body = f"{remediation}\n\n{body}".strip()
         range_start = rc.commit_oid(block.get("range_start")) or None
         body = f"{rc.review_scope_body(range_start, self.sha)}\n\n{body}".strip()
+        defect_count = (
+            spec_defect.blocking_defects(body)
+            if block["verdict"] == "REQUEST_CHANGES"
+            and self.packet.get("pr_class") != "promotion"
+            else 0
+        )
+        spec_defect_hold = defect_count > 0
+        if spec_defect_hold:
+            body = f"{spec_defect.MARKER}\n{spec_defect.NOTICE}\n\n{body}".strip()
+            humans = self._humans(config, pull)
+            if not humans:
+                log.warning(
+                    "spec-defect hold has no configured human reviewer; continuing"
+                )
+            else:
+                try:
+                    requested = pulls.request_reviewers(
+                        self.gh,
+                        self._atc(),
+                        self.repo,
+                        self.number,
+                        humans,
+                        reason=spec_defect.reason(defect_count),
+                        author=self.bots["atc"],
+                        head=self.sha,
+                    )
+                    if not requested:
+                        log.warning("spec-defect reviewer request refused; continuing")
+                except GitHubUnavailable:
+                    raise
+                except GitHubError as exc:
+                    log.warning(
+                        "spec-defect reviewer request failed (%s); continuing",
+                        exc.status,
+                    )
         restricted = rc.policy_restricted_files(
             self.packet.get("files") or [], config.automerge, self.repo
         )
@@ -494,18 +549,7 @@ class _Poster:
                 + "\n".join(f"- `{f}`" for f in restricted)
                 + (f"\n\n{body}" if body else "")
             )
-            humans = config.reviewers_for(self.repo)
-            if not humans:
-                # The target policy's human is also a configured reviewer.
-                # Do not manufacture code changes because only that config
-                # form was used (PR #8); resolve the actual PR's target.
-                human = mp.designated_human(
-                    config.automerge,
-                    (pull.get("base") or {}).get("ref"),
-                    (pull.get("head") or {}).get("ref"),
-                    repo=self.repo,
-                )
-                humans = [human] if human else []
+            humans = self._humans(config, pull)
             if not humans:
                 return Posted(
                     "withheld",
@@ -626,6 +670,7 @@ class _Poster:
             # Restricted paths do not alter the substantive verdict. A real
             # blocker must still reach the coder even when humans also review.
             policy_hold=False,
+            spec_defect_hold=spec_defect_hold,
             description=description,
             coverage=coverage.record,
             waits_on=wait_dependency if current == self.sha else None,
