@@ -19,7 +19,7 @@ import hashlib
 import pytest
 
 from atc import verdicts
-from atc.flows import gates, outcomes_pr, reconcile, retro
+from atc.flows import gates, outcomes_pr, pre_review_cap, reconcile, retro, sweep
 from atc.github import issues
 from atc.store import WorkspaceStore, counters
 from atc.store.leases import expire_leases
@@ -74,6 +74,15 @@ def _job_row(api, job_id):
         )
 
 
+def _pre_review_jobs(api):
+    with api.db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT id, state, packet FROM jobs WHERE kind = 'pre_review' "
+            "ORDER BY created_at, id"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def _create(world):
     r = world.who.post(
         world.who.ws(f"/projects/{world.project}/jobs"),
@@ -113,6 +122,7 @@ def test_a_retryable_incomplete_repair_keeps_the_draft_and_posts_nothing(
     assert status["state"] == "pending"
     # The charge is kept: the next run is the remaining ordinary attempt.
     assert _counter(api, pre.project)[0] == 1
+    assert len(_pre_review_jobs(api)) == 1
 
 
 def test_the_next_run_spends_the_remaining_attempt_then_hands_off(pre, api):  # noqa: F811
@@ -254,6 +264,7 @@ def test_a_nonzero_repair_exit_keeps_the_draft(pre, api):  # noqa: F811
     )
     assert _comments(api) == []
     assert api.fake.pulls[("acme/app", 12)]["draft"] is True
+    assert len(_pre_review_jobs(api)) == 1
 
 
 def test_a_retrying_repair_remains_a_retrospective_incident(pre, api):  # noqa: F811
@@ -560,11 +571,18 @@ def test_a_changes_requested_verdict_without_blockers_succeeds_and_keeps_the_dra
     assert _counter(api, pre.project)[0] == 1
 
 
-def test_a_pushed_repair_succeeds_and_awaits_a_fresh_review(
+@pytest.mark.parametrize("author", ["alice", "autop-coder"])
+def test_a_pushed_repair_queues_one_fresh_review_even_after_a_coder_sweep(
     pre,  # noqa: F811
     api,
     statuses,
+    author,
 ):
+    api.fake.pulls[("acme/app", 12)]["author"] = {
+        "login": author,
+        "__typename": "Bot" if author == "autop-coder" else "User",
+    }
+    api.fake.pulls[("acme/app", 12)]["created_at"] = "2026-01-01T00:00:00Z"
     job = pre.job("pre_review")
     api.fake.pulls[("acme/app", 12)]["head"]["sha"] = MOVED
     block = pre_block(
@@ -584,7 +602,84 @@ def test_a_pushed_repair_succeeds_and_awaits_a_fresh_review(
     assert _counter(api, pre.project) == (1, {"head": SHA})
     assert api.fake.pulls[("acme/app", 12)]["draft"] is True
     assert _comments(api) == [] and _publication_writes(api) == []
-    assert _create(pre)["state"] == "queued"
+    if author == "autop-coder":
+        project = WorkspaceStore(api.db, pre.who.workspace_id).project(pre.project)
+        sweep.run(api.app.state.services, project)
+        pre.run_actions()
+    reviews = _pre_review_jobs(api)
+    assert [review["state"] for review in reviews] == ["succeeded", "queued"]
+    assert reviews[-1]["packet"]["pr"]["head_sha"] == MOVED
+
+
+@pytest.mark.parametrize(
+    "live_change", ["hold", "closed", "ready", "paused", "reviewed"]
+)
+def test_a_repaired_head_is_rechecked_before_its_followup_is_queued(
+    pre,  # noqa: F811
+    api,
+    monkeypatch,
+    live_change,
+):
+    from atc import actions
+
+    job = pre.job("pre_review")
+    api.fake.pulls[("acme/app", 12)]["head"]["sha"] = MOVED
+    block = pre_block(
+        verdict="REQUEST_CHANGES",
+        blockers=True,
+        fix={"ok": True, "declined": False, "pushed_sha": MOVED},
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(actions, "run_due", lambda *_args, **_kwargs: 0)
+        assert pre.complete(job, block).json()["job_state"] == "succeeded"
+    pull = api.fake.pulls[("acme/app", 12)]
+    if live_change == "hold":
+        pull["labels"].append({"name": "needs-human"})
+    elif live_change == "closed":
+        pull["state"] = "closed"
+    elif live_change == "paused":
+        api.db.execute(
+            "UPDATE projects SET status = 'paused' WHERE id = %s", (pre.project,)
+        )
+    elif live_change == "reviewed":
+        api.fake.comments[("acme/app", 12)] = [
+            {
+                "id": 9012,
+                "user": {"login": "autop-reviewer[bot]"},
+                "body": f"<!-- autop-pre-review verdict=APPROVE commit={MOVED} -->",
+                "created_at": "2026-12-15T00:00:00Z",
+            }
+        ]
+    else:
+        pull["draft"] = False
+    pre.run_actions()
+    assert len(_pre_review_jobs(api)) == 1
+
+
+def test_a_repaired_head_at_the_round_cap_gets_the_existing_handoff(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, draft=True, labels=())
+    world = FlowWorld(
+        api,
+        {
+            **PRE_CONFIG,
+            "limits": {"pre_review_rounds": 1},
+        },
+    )
+    first = world.job("pre_review", pr=12)
+    api.fake.pulls[("acme/app", 12)]["head"]["sha"] = MOVED
+    report = pre_block(
+        verdict="REQUEST_CHANGES",
+        blockers=True,
+        fix={"ok": True, "declined": False, "pushed_sha": MOVED},
+    )
+    assert world.report(first, report).json()["job_state"] == "succeeded"
+    reviews = _pre_review_jobs(api)
+    assert [job["state"] for job in reviews] == ["succeeded", "skipped"]
+    assert reviews[-1]["packet"]["pr"]["head_sha"] == MOVED
+    assert world.state(reviews[-1]["id"])["note"] == pre_review_cap.HANDOFF_NOTE
+    assert world.counter(gates.pre_review_rounds_key("acme/app", 12)) == 0
+    assert world.counter(KEY) == 0
+    assert api.fake.pulls[("acme/app", 12)]["draft"] is False
 
 
 def test_a_pushed_repair_on_an_unhealthy_runtime_keeps_the_failed_retry(
@@ -614,6 +709,7 @@ def test_a_pushed_repair_on_an_unhealthy_runtime_keeps_the_failed_retry(
     # The repair itself completed: its push is a moved head, not pinned (C27).
     assert _counter(api, pre.project) == (1, {"head": SHA})
     assert api.fake.pulls[("acme/app", 12)]["draft"] is True
+    assert len(_pre_review_jobs(api)) == 1
 
 
 def test_a_completed_repair_without_a_valid_pushed_head_is_not_a_pushed_repair(
@@ -664,6 +760,7 @@ def test_a_declined_repair_succeeds_and_keeps_the_draft(
     pull = api.fake.pulls[("acme/app", 12)]
     assert pull["draft"] is True and pull["labels"] == []
     assert _publication_writes(api) == []
+    assert len(_pre_review_jobs(api)) == 1
 
 
 def test_succeeded_changes_requested_runs_spend_the_head_allowance(pre, api):  # noqa: F811
@@ -845,7 +942,7 @@ def test_a_non_maintainer_mention_does_not_resume_a_capped_draft(
     assert pre.runner.claim().json()["job"] is None
 
 
-def _repair_rounds(pre, api, n, *, final_body=None):  # noqa: F811
+def _repair_rounds(pre, api, n, *, final_body=None, suppress_last_followup=False):  # noqa: F811
     """`n` completed review-and-repair rounds, each pushing a new head."""
     for i in range(n):
         job = pre.job("pre_review")
@@ -860,7 +957,21 @@ def _repair_rounds(pre, api, n, *, final_body=None):  # noqa: F811
             blockers=True,
             fix={"ok": True, "declined": False, "pushed_sha": head[:40]},
         )
-        assert pre.complete(job, done).json()["job_state"] == "succeeded"
+        if suppress_last_followup and i == n - 1:
+            from unittest import mock
+
+            from atc import actions
+
+            with mock.patch.object(actions, "run_due", return_value=0):
+                response = pre.complete(job, done)
+            api.db.execute(
+                "DELETE FROM plane_actions WHERE job_id = %s AND kind = 'enqueue'",
+                (job["job_id"],),
+            )
+            pre.run_actions()
+        else:
+            response = pre.complete(job, done)
+        assert response.json()["job_state"] == "succeeded"
 
 
 ISSUE = 7
@@ -884,7 +995,13 @@ def _handed(api, config=None, *, base="main", final_body=None):
     }
     world = World(api, {**PRE_CONFIG, **(config or {})})
     api.fake.add_card("acme", 1, "acme/app", ISSUE, status="In Progress")
-    _repair_rounds(world, api, MAX_PRE_REVIEW_ROUNDS, final_body=final_body)
+    _repair_rounds(
+        world,
+        api,
+        MAX_PRE_REVIEW_ROUNDS,
+        final_body=final_body,
+        suppress_last_followup=True,
+    )
     _review(api, FINDINGS)
     return world
 
@@ -1089,6 +1206,7 @@ def test_approval_and_handoff_clear_stored_findings(pre, api):  # noqa: F811
         api,
         MAX_PRE_REVIEW_ROUNDS,
         final_body="- [BLOCKING] db.py:8 — transaction is split",
+        suppress_last_followup=True,
     )
     _review(api, FINDINGS)
     assert _round_evidence(api, pre)["blockers"]

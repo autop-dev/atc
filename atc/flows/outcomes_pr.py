@@ -453,6 +453,14 @@ def _pre_review_retry(conn, plan: Plan, job: Job, block, sha: str, outcome):
         gates.record_pre_review_blockers(conn, job, sha, block.get("body"))
     if outcome == "succeeded" and pushed and not incomplete:
         plan.status("pre_review", "pending", PRE_REVIEW_REPAIRED_NOTE, sha=sha)
+        plan.add(
+            "enqueue",
+            "repaired-head",
+            kind="pre_review",
+            repo_id=job.repo_id,
+            number=job.number,
+            issue=job.packet.get("issue"),
+        )
         return "succeeded", PRE_REVIEW_REPAIRED_NOTE
     plan.status("pre_review", "pending", PRE_REVIEW_RETRY_NOTE, sha=sha)
     return "failed", PRE_REVIEW_RETRY_NOTE
