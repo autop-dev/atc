@@ -104,13 +104,16 @@ def _review_outcome(snapshot: Mapping[str, Any]) -> Observation:
         return Observation("failed", job_id, reason="review was not posted")
     if post.get("policy_hold") is True:
         return Observation("blocked", job_id, reason="review has a policy hold")
+    detail = post.get("detail") if isinstance(post.get("detail"), Mapping) else {}
+    if detail.get("spec_defect_hold") is True:
+        return Observation("blocked", job_id, reason="review has a spec-defect hold")
     head = str(step.get("target_head") or "").lower()
     if (
         int(post["pr_number"]) != int(step["target_number"])
         or str(post["head_sha"]).lower() != head
     ):
         return Observation("failed", job_id, reason="review is for a stale target")
-    packet, detail = job.get("packet") or {}, post.get("detail") or {}
+    packet = job.get("packet") or {}
     if packet.get("review_coverage") or detail.get("review_coverage"):
         return Observation("failed", job_id, reason="review coverage is incomplete")
     if job["state"] != "succeeded":

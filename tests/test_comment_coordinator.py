@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import uuid
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -13,6 +14,7 @@ from atc.flows import (
     comment_coordinator,
     comment_guard,
     comment_intake,
+    comment_observe,
 )
 from atc.store.comment_requests import CommentRequestStore
 from atc.store.workspace import WorkspaceStore
@@ -256,6 +258,74 @@ def test_unified_review_repair_review(unified, api):
     )
     assert clean.state == "succeeded"
     assert [change[1] for change in clean.changes] == ["skipped", "skipped"]
+
+
+def test_unified_held_review_starts_no_conditional_repair(unified, api):
+    """SC-003: a held first review blocks every later automatic stage."""
+    world, project = unified
+    api.fake.add_pull(APP["full_name"], 20, sha=SHA, ref="feat/issue-20")
+    invocation = _source(api, 20, 521, "review then fix", pr=True)
+    review = _validated(api, project, invocation, "review", number=20, head=SHA)
+    store, request = _request(
+        api, world, project, invocation, "review_fix_review", review
+    )
+
+    first = comment_coordinator.advance(
+        api.app.state.services,
+        project,
+        APP["id"],
+        str(request["id"]),
+        request["revision"],
+        review,
+    )
+    assert first.job is not None and first.job.kind == "pr_review"
+    with api.db.transaction() as conn:
+        conn.execute(
+            "UPDATE jobs SET state = 'succeeded' WHERE id = %s", (first.job.id,)
+        )
+        conn.execute(
+            "INSERT INTO review_posts (workspace_id, job_id, kind, repo_id, "
+            "pr_number, head_sha, attempt_id, epoch, state, verdict, detail, "
+            "github_ids) VALUES (%s, %s, 'pr_review', %s, 20, %s, %s, 1, "
+            "'posted', 'REQUEST_CHANGES', %s, %s)",
+            (
+                world.workspace_id,
+                first.job.id,
+                APP["id"],
+                SHA,
+                str(uuid.uuid4()),
+                Jsonb({"spec_defect_hold": True}),
+                Jsonb([9001]),
+            ),
+        )
+
+    observed = comment_observe.observe(store, str(request["id"]), 0)
+    assert observed.state == "blocked"
+    assert observed.reason == "review has a spec-defect hold"
+    current = store.get(str(request["id"]))
+    repair = _validated(api, project, invocation, "code", head=SHA)
+    advanced = comment_coordinator.advance(
+        api.app.state.services,
+        project,
+        APP["id"],
+        str(request["id"]),
+        current["revision"],
+        repair,
+    )
+
+    assert advanced.state == "blocked" and advanced.job is None
+    assert [step["state"] for step in store.get(str(request["id"]))["steps"]] == [
+        "blocked",
+        "blocked",
+        "blocked",
+    ]
+    with api.db.transaction() as conn:
+        count = conn.execute(
+            "SELECT count(*) AS n FROM jobs WHERE workspace_id = %s "
+            "AND project_id = %s AND kind = 'address_review'",
+            (world.workspace_id, project.id),
+        ).fetchone()["n"]
+    assert count == 0
 
 
 def test_unified_sequence_blocked(unified, api, monkeypatch):
