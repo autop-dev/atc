@@ -94,6 +94,7 @@ def _review_body(scope, commit, *, findings="", continuity=None):
         body,
         continuity or rc.ReviewContinuity("main", MERGE_BASE),
         reviewed_commit=commit,
+        full_scope=scope == review_range.FULL_SCOPE_LINE,
     )
 
 
@@ -253,6 +254,7 @@ def test_small_delta_since_full_review_keeps_commit_range(api, alice):
         "Reviewed scope: full PR diff.\n\n- [BLOCKING] a.py:1 — bug (spec: none)",
         continuity,
         reviewed_commit=OLD,
+        full_scope=True,
     )
     api.fake.reviews[("acme/app", 12)] = [
         _review("CHANGES_REQUESTED", body, at="2026-01-01T00:00:00Z")

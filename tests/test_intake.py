@@ -1547,6 +1547,7 @@ def test_the_last_rounds_fix_gets_one_bounded_verification(
         "Reviewed scope: full PR diff.\n\nchanges",
         rc.ReviewContinuity("main", merge_base),
         reviewed_commit=previous,
+        full_scope=True,
     )
     fake.compares[("acme/app", "0" * 40, verified)] = {
         "merge_base_commit": {"sha": merge_base}

@@ -540,7 +540,12 @@ class _Poster:
                 )
         continuity = rc.continuity_from_wire(self.packet.get("continuity"))
         if continuity is not None:
-            body = rc.with_review_continuity(body, continuity, reviewed_commit=self.sha)
+            body = rc.with_review_continuity(
+                body,
+                continuity,
+                reviewed_commit=self.sha,
+                full_scope=self.packet.get("incremental") is None,
+            )
         if coverage.partial:
             body, more = rc.split_oversized_review_body(body, lambda text: text)
             followups += more

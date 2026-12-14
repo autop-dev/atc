@@ -16,7 +16,10 @@ def _review(body: str, commit: str, at: str, **extra):
         "user": {"login": extra.pop("user", REVIEWER)},
         "state": extra.pop("state", "CHANGES_REQUESTED"),
         "body": rc.with_review_continuity(
-            body, extra.pop("continuity", CONTINUITY), reviewed_commit=commit
+            body,
+            extra.pop("continuity", CONTINUITY),
+            reviewed_commit=commit,
+            full_scope=body.startswith(review_range.FULL_SCOPE_LINE),
         ),
         "submitted_at": at,
         **extra,

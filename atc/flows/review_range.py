@@ -16,14 +16,6 @@ def _integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _scope_line(body: str) -> str:
-    """Return the first plane-authored scope declaration in a review body."""
-    for line in body.splitlines():
-        if line == FULL_SCOPE_LINE or line.startswith("Reviewed commit range: `"):
-            return line
-    return ""
-
-
 def last_full_review_commit(
     reviews: Iterable[Mapping[str, Any]],
     reviewer_bot: str,
@@ -51,7 +43,7 @@ def last_full_review_commit(
             parsed is None
             or parsed[0] != continuity
             or not commit
-            or _scope_line(parsed[1]) != FULL_SCOPE_LINE
+            or not rc.full_review_scope_from_body(body)
         ):
             continue
         candidate = (str(review.get("submitted_at") or ""), commit)

@@ -124,7 +124,8 @@ REVIEW_VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED"})
 REVIEW_CONTINUITY_RE = re.compile(
     r"<!-- autop-review-continuity base-ref-hex=([0-9a-f]+) "
     r"merge-base=([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?)"
-    r"(?: reviewed-commit=([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?))? -->"
+    r"(?: reviewed-commit=([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?))?"
+    r"(?: review-scope=(full|range))? -->"
 )
 
 
@@ -167,14 +168,20 @@ def with_review_continuity(
     continuity: ReviewContinuity,
     *,
     reviewed_commit: str = "",
+    full_scope: bool | None = None,
 ) -> str:
     """Add receiver-owned baseline metadata after the first body line."""
     base_hex = continuity.base_ref.encode().hex()
     reviewed = commit_oid(reviewed_commit)
     reviewed_field = f" reviewed-commit={reviewed}" if reviewed else ""
+    scope_field = (
+        f" review-scope={'full' if full_scope else 'range'}"
+        if full_scope is not None
+        else ""
+    )
     metadata = (
         f"<!-- autop-review-continuity base-ref-hex={base_hex} "
-        f"merge-base={continuity.merge_base}{reviewed_field} -->"
+        f"merge-base={continuity.merge_base}{reviewed_field}{scope_field} -->"
     )
     first, separator, remainder = body.partition("\n")
     suffix = f"{separator}{remainder}" if separator else ""
@@ -192,7 +199,7 @@ def parse_review_continuity(
     match = REVIEW_CONTINUITY_RE.fullmatch(metadata)
     if match is None:
         return None
-    base_hex, merge_base, _reviewed_commit = match.groups()
+    base_hex, merge_base, _reviewed_commit, _review_scope = match.groups()
     try:
         base_ref = bytes.fromhex(base_hex).decode()
     except (ValueError, UnicodeDecodeError):
@@ -211,6 +218,16 @@ def reviewed_commit_from_body(body: str) -> str:
     metadata = remainder.partition("\n")[0]
     match = REVIEW_CONTINUITY_RE.fullmatch(metadata)
     return commit_oid(match.group(3)) if match is not None else ""
+
+
+def full_review_scope_from_body(body: str) -> bool:
+    """Read the receiver-owned full-diff fact from the fixed envelope slot."""
+    _first, separator, remainder = body.partition("\n")
+    if not separator:
+        return False
+    metadata = remainder.partition("\n")[0]
+    match = REVIEW_CONTINUITY_RE.fullmatch(metadata)
+    return match is not None and match.group(4) == "full"
 
 
 def review_scope_body(start: str | None, end: str) -> str:
