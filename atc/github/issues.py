@@ -17,7 +17,7 @@ import urllib.parse
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from atc.github.client import GitHubClient, GitHubError
+from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
 from atc.redact import redact_text
 
 # The core's STATUS_CONTEXT ("Autopilot") and gh_status._CONTEXT_LABEL, named
@@ -446,6 +446,53 @@ def _explain(
     edit_comment(client, token, repo, int(host["id"]), text)
 
 
+def _request_completed(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    marker: str,
+    who: list[str],
+    author: str,
+) -> bool:
+    """Reconcile requests after this head's explanation, even if fulfilled
+    or removed since. An explanation alone never proves a request landed."""
+    what = "GET /repos/{repo}/issues/{number}/timeline"
+    events = client.paginate_list(
+        f"/repos/{repo}/issues/{int(number)}/timeline",
+        bearer=token,
+        what=what,
+        limit=3000,
+    )
+    if len(events) > 3000:
+        raise GitHubUnavailable(503, f"{what} (truncated)")
+    started = False
+    requested = set()
+    for event in events:
+        if event.get("event") == "commented":
+            if str(
+                (event.get("user") or {}).get("login") or ""
+            ).lower() == author.lower() and marker in str(event.get("body") or ""):
+                started = True
+        elif (
+            started
+            and event.get("event") == "review_requested"
+            and str((event.get("actor") or {}).get("login") or "").lower()
+            == author.lower()
+        ):
+            user = (event.get("requested_reviewer") or {}).get("login")
+            team = (event.get("requested_team") or {}).get("slug")
+            if user:
+                requested.add(str(user).lower())
+            if team:
+                requested.add(f"{repo.split('/')[0]}/{team}".lower())
+    if not started:
+        # A missing anchor is an incomplete reconciliation, not permission
+        # to repeat a possibly completed notification.
+        raise GitHubUnavailable(503, f"{what} (explanation not visible)")
+    return set(who) <= requested
+
+
 def request_reviewers(
     client: GitHubClient,
     token: str,
@@ -457,6 +504,7 @@ def request_reviewers(
     author: str,
     attach: str = "",
     head: str = "",
+    once_per_head: bool = False,
 ) -> bool:
     """Request humans only on a live open, ready PR; False when deferred.
 
@@ -465,7 +513,8 @@ def request_reviewers(
     `@login` names a user; `org/team` names a team. The explanation, naming
     `head` (the head the caller's evidence is about; default the live one),
     exists before any reviewer is notified: a failed read or write raises
-    first.
+    first. `once_per_head` also reconciles completed requests from the
+    timeline before posting (spec-defect holds, FR-007).
     """
     current = client.request(
         "GET",
@@ -491,6 +540,10 @@ def request_reviewers(
         author=author,
         attach=attach,
     )
+    if once_per_head and _request_completed(
+        client, token, repo, number, marker, who, author
+    ):
+        return True
     users = [r.removeprefix("@") for r in reviewers if "/" not in r]
     teams = [r.removeprefix("@").split("/", 1)[1] for r in reviewers if "/" in r]
     client.request(

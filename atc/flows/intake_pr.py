@@ -28,7 +28,13 @@ import uuid
 from functools import partial
 
 from atc.db import Rejected
-from atc.flows import comment_intake, followups, review_rounds, review_wait
+from atc.flows import (
+    comment_intake,
+    followups,
+    review_rounds,
+    review_wait,
+    spec_defect,
+)
 from atc.flows import review_context as rc
 from atc.flows.intake import (
     HOLD_LABELS,
@@ -351,6 +357,9 @@ def dispatch_review(
             # Consumed reviewer feedback, or (spec 301 / D94) a verified
             # no-change reply bound to this exact review.
             w.note(f"review {review_id} already handled")
+            return
+        if login == reviewer and spec_defect.held(body):
+            w.note("spec-defect hold — waiting for a person's decision")
             return
         if external:
             if state.lower() not in ("commented", "changes_requested"):

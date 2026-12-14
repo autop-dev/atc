@@ -39,6 +39,7 @@ from atc.flows import (
     read_repos,
     rubric,
     scope_handoff,
+    spec_defect,
     suggestions,
 )
 from atc.flows import review_context as rc
@@ -363,6 +364,8 @@ def build_address_review_job(
         if not body:
             raise Rejected("the review has no body to address")
         if source == "bot":
+            if spec_defect.held(body):
+                raise Rejected("spec-defect hold — waiting for a person's decision")
             posts = VerdictStore(svc.database(), project.workspace_id).posts_for_pr(
                 repo_id, number
             )

@@ -17,7 +17,7 @@ import pytest
 
 from atc.api import runner_v1
 from atc.flows import review_context as rc
-from atc.flows import review_range
+from atc.flows import review_range, spec_defect
 from tests.conftest import requires_db
 from tests.harness import RunnerClient
 
@@ -119,6 +119,189 @@ def world(api):
 
 def _reviews(api):
     return api.fake.reviews.get(("acme/app", 12), [])
+
+
+SPEC_FINDING = "- [BLOCKING] app.py:1 — production hazard (spec: defect)"
+
+
+def _reviewer_requests(api):
+    return [w for w in api.fake.writes if w["what"] == "requested_reviewers"]
+
+
+def test_spec_defect_verdict_posts_notice_and_requests_humans(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["@bob"]}}
+    world = World(api, config)
+    job = world.job()
+    result = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert result.json()["job_state"] == "succeeded"
+    (review,) = _reviews(api)
+    assert review["state"] == "CHANGES_REQUESTED"
+    assert review["body"].startswith(f"{spec_defect.MARKER}\n{spec_defect.NOTICE}")
+    (request,) = _reviewer_requests(api)
+    assert request["body"] == {"reviewers": ["bob"], "team_reviewers": []}
+    posted = world.attempt_outcome(job)["posted"]
+    assert posted["spec_defect_hold"] is True
+    assert world.posts(job["job_id"])["detail"]["spec_defect_hold"] is True
+
+
+def test_ordinary_blocking_verdict_has_no_hold(world, api):
+    job = world.job()
+    world.complete(
+        job,
+        verdict("REQUEST_CHANGES", "- [BLOCKING] app.py:1 — bug (spec: FR-007)"),
+    )
+    (review,) = _reviews(api)
+    assert spec_defect.MARKER not in review["body"]
+    assert _reviewer_requests(api) == []
+    assert world.attempt_outcome(job)["posted"]["spec_defect_hold"] is False
+
+
+def test_mixed_findings_hold_whole_review(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+    world = World(api, config)
+    job = world.job()
+    findings = SPEC_FINDING + "\n- [BLOCKING] b.py:2 — ordinary (spec: FR-007)"
+    world.complete(job, verdict("REQUEST_CHANGES", findings))
+    (review,) = _reviews(api)
+    assert spec_defect.MARKER in review["body"]
+    assert SPEC_FINDING in review["body"] and "b.py:2" in review["body"]
+    assert len(_reviewer_requests(api)) == 1
+
+
+def test_approve_with_citation_has_no_hold(world, api):
+    job = world.job()
+    world.complete(job, verdict("APPROVE", SPEC_FINDING))
+    (review,) = _reviews(api)
+    assert review["state"] == "APPROVED"
+    assert spec_defect.MARKER not in review["body"]
+    assert _reviewer_requests(api) == []
+
+
+@pytest.mark.parametrize("reported", ["REQUEST_CHANGES", "APPROVE"])
+def test_partial_review_holds_only_when_runner_requested_changes(api, reported):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+    world = World(api, config)
+    job = world.job()
+    world.complete(
+        job,
+        verdict(reported, SPEC_FINDING, oversized=["app.py"]),
+    )
+    (review,) = _reviews(api)
+    assert (spec_defect.MARKER in review["body"]) is (reported == "REQUEST_CHANGES")
+
+
+def test_spec_defect_settled_twice_requests_once(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+    world = World(api, config)
+    job = world.job()
+    first = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    second = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert first.json() == second.json()
+    assert len(_reviewer_requests(api)) == 1
+    assert len(_reviews(api)) == 1
+
+
+@pytest.mark.parametrize("phase", ["explanation", "request", "before-request"])
+def test_spec_defect_interrupted_settlement_requests_once(api, monkeypatch, phase):
+    from atc.github.client import GitHubUnavailable
+
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+    world = World(api, config)
+    job = world.job()
+    github = api.app.state.services.github
+    real = github.request
+    interrupted = False
+
+    def interrupt(method, path, **kwargs):
+        nonlocal interrupted
+        suffix = "/comments" if phase == "explanation" else "/requested_reviewers"
+        if method == "POST" and path.endswith(suffix) and not interrupted:
+            interrupted = True
+            if phase == "before-request":
+                raise GitHubUnavailable(503, kwargs["what"])
+            api.fake.fail_writes = 1  # GitHub applies the write, loses the response.
+        return real(method, path, **kwargs)
+
+    monkeypatch.setattr(github, "request", interrupt)
+    first = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert first.status_code == 502
+    assert world.posts(job["job_id"])["state"] == "posting"
+    assert _reviews(api) == []
+    assert len(_reviewer_requests(api)) == (1 if phase == "request" else 0)
+
+    second = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert second.status_code == 200 and second.json()["job_state"] == "succeeded"
+    assert len(_reviewer_requests(api)) == 1
+    assert len(_reviews(api)) == 1
+    assert world.posts(job["job_id"])["detail"]["spec_defect_hold"] is True
+
+
+def test_spec_defect_hold_under_should_gate(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = {
+        **REVIEW_ON,
+        "review": {"approval_gate": "should"},
+        "obligatory_reviewers": {"acme/app": ["bob"]},
+    }
+    world = World(api, config)
+    job = world.job()
+    world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert spec_defect.MARKER in _reviews(api)[0]["body"]
+    assert len(_reviewer_requests(api)) == 1
+
+
+@pytest.mark.parametrize("refusal", ["no-humans", "false", "error"])
+def test_spec_defect_without_humans_or_refused_request_still_posts(
+    api, monkeypatch, refusal
+):
+    from atc.github import pulls
+    from atc.github.client import GitHubError
+
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    config = REVIEW_ON
+    if refusal != "no-humans":
+        config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+        if refusal == "false":
+            monkeypatch.setattr(pulls, "request_reviewers", lambda *a, **kw: False)
+        else:
+
+            def rejected(*args, **kwargs):
+                raise GitHubError(422, "reviewer request refused")
+
+            monkeypatch.setattr(pulls, "request_reviewers", rejected)
+    world = World(api, config)
+    job = world.job()
+    result = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert result.json()["job_state"] == "succeeded"
+    (review,) = _reviews(api)
+    assert review["state"] == "CHANGES_REQUESTED"
+    assert spec_defect.MARKER in review["body"]
+
+
+def test_policy_marker_stays_first_with_spec_defect_notice(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["db/migrations/0006.sql"])
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+    world = World(api, config)
+    job = world.job()
+    world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    (review,) = _reviews(api)
+    assert review["body"].startswith(rc.POLICY_HOLD_MARKER)
+    assert spec_defect.MARKER in review["body"]
+
+
+def test_spec_defect_hold_on_epic_base_pr(api):
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"], base="epic/x")
+    config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
+    world = World(api, config)
+    job = world.job()
+    world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert spec_defect.MARKER in _reviews(api)[0]["body"]
+    assert len(_reviewer_requests(api)) == 1
 
 
 def test_an_approval_is_posted_once_as_the_reviewer_bound_to_the_head(world, api):
@@ -733,6 +916,18 @@ def test_an_ambiguous_github_outage_is_reconciled_not_reposted(world, api):
     assert len(_reviews(api)) == 1
     row = world.posts(job["job_id"])
     assert row["state"] == "posted" and row["github_ids"] == [_reviews(api)[0]["id"]]
+
+
+def test_an_ambiguous_spec_defect_review_reconciles_its_hold(world, api):
+    job = world.job()
+    api.fake.fail_writes = 1  # the held review lands, the answer is lost
+    result = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert result.status_code == 502
+
+    result = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
+    assert result.status_code == 200 and result.json()["job_state"] == "succeeded"
+    assert len(_reviews(api)) == 1
+    assert world.posts(job["job_id"])["detail"]["spec_defect_hold"] is True
 
 
 def test_a_paused_project_gets_no_verdict_but_the_report_lands(world, api):
