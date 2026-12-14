@@ -1039,7 +1039,7 @@ def test_pre_review_runs_once_per_head_and_never_on_a_fork(api):
     ]
     r = _create(who, project, "pre_review")
     assert r.status_code == 422 and "already pre-reviewed this head" in r.text
-    api.fake.add_pull("acme/app", 13, sha=SHA, head_repo="stranger/app")
+    api.fake.add_pull("acme/app", 13, sha=SHA, head_repo="stranger/app", draft=True)
     r = _create(who, project, "pre_review", pr=13)
     assert r.status_code == 422 and "fork" in r.text
 

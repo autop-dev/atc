@@ -298,7 +298,9 @@ def test_pre_review_reads_the_issue_the_pr_closes_over_the_named_one(api, world)
     assert closing.packet["spec"]["ref_line"] == SPEC_LINE
     assert closing.packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
     _pinned_reads(api, SHA, DOCUMENTS)
-    api.fake.add_pull("acme/app", 15, sha=PR_SHA, ref="feat/y", body="Closes #8")
+    api.fake.add_pull(
+        "acme/app", 15, sha=PR_SHA, ref="feat/y", body="Closes #8", draft=True
+    )
     unpinned = followups.build(
         svc,
         record,
@@ -306,7 +308,7 @@ def test_pre_review_reads_the_issue_the_pr_closes_over_the_named_one(api, world)
     )
     assert "spec" not in unpinned.packet
     assert unpinned.packet["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
-    api.fake.add_pull("acme/app", 17, sha=PR_SHA, ref="feat/w", body="")
+    api.fake.add_pull("acme/app", 17, sha=PR_SHA, ref="feat/w", body="", draft=True)
     named = followups.build(
         svc,
         record,

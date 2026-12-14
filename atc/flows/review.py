@@ -505,6 +505,8 @@ def build_pre_review_job(
     route = routing.flow_route(config, "pre_review")
     fix_route = routing.flow_route(config, "implement")
     pull = reads.pull(number)
+    if pull.get("draft") is not True:
+        raise Rejected(f"PR #{number} is no longer a draft")
     held = sorted(pulls.labels_of(pull).intersection(rc.HOLD_LABELS))
     if vouched:
         # A write-access reviewer mention on a capped draft (C48): the same
