@@ -205,11 +205,17 @@ def test_spec_defect_settled_twice_requests_once(api):
     assert len(_reviews(api)) == 1
 
 
-@pytest.mark.parametrize("phase", ["explanation", "request", "before-request"])
-def test_spec_defect_interrupted_settlement_requests_once(api, monkeypatch, phase):
+@pytest.mark.parametrize("restricted", [False, True])
+@pytest.mark.parametrize(
+    "phase", ["explanation", "request", "before-request", "before-verdict"]
+)
+def test_spec_defect_interrupted_settlement_requests_once(
+    api, monkeypatch, phase, restricted
+):
     from atc.github.client import GitHubUnavailable
 
-    api.fake.add_pull("acme/app", 12, sha=SHA, files=["app.py"])
+    files = ["db/migrations/0006.sql"] if restricted else ["app.py"]
+    api.fake.add_pull("acme/app", 12, sha=SHA, files=files)
     config = {**REVIEW_ON, "obligatory_reviewers": {"acme/app": ["bob"]}}
     world = World(api, config)
     job = world.job()
@@ -219,10 +225,13 @@ def test_spec_defect_interrupted_settlement_requests_once(api, monkeypatch, phas
 
     def interrupt(method, path, **kwargs):
         nonlocal interrupted
-        suffix = "/comments" if phase == "explanation" else "/requested_reviewers"
+        suffix = {
+            "explanation": "/comments",
+            "before-verdict": "/reviews",
+        }.get(phase, "/requested_reviewers")
         if method == "POST" and path.endswith(suffix) and not interrupted:
             interrupted = True
-            if phase == "before-request":
+            if phase in {"before-request", "before-verdict"}:
                 raise GitHubUnavailable(503, kwargs["what"])
             api.fake.fail_writes = 1  # GitHub applies the write, loses the response.
         return real(method, path, **kwargs)
@@ -232,13 +241,24 @@ def test_spec_defect_interrupted_settlement_requests_once(api, monkeypatch, phas
     assert first.status_code == 502
     assert world.posts(job["job_id"])["state"] == "posting"
     assert _reviews(api) == []
-    assert len(_reviewer_requests(api)) == (1 if phase == "request" else 0)
+    requested = phase in {"request", "before-verdict"}
+    assert len(_reviewer_requests(api)) == int(requested)
+    if requested:
+        api.fake.timelines["acme/app", 12].append(
+            {"event": "reviewed", "user": {"login": "bob"}, "commit_id": SHA}
+        )
 
     second = world.complete(job, verdict("REQUEST_CHANGES", SPEC_FINDING))
     assert second.status_code == 200 and second.json()["job_state"] == "succeeded"
     assert len(_reviewer_requests(api)) == 1
     assert len(_reviews(api)) == 1
     assert world.posts(job["job_id"])["detail"]["spec_defect_hold"] is True
+
+    if restricted:
+        assert _reviews(api)[0]["body"].startswith(rc.POLICY_HOLD_MARKER)
+        (explanation,) = _explanations(api)
+        assert spec_defect.reason(1).text in explanation["body"]
+        assert "even when automated review approves" in explanation["body"]
 
 
 def test_spec_defect_hold_under_should_gate(api):

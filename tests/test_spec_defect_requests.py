@@ -1,11 +1,15 @@
 """FR-007 request reconciliation against fake GitHub, without PostgreSQL."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from atc.flows import review_context as rc
 from atc.flows import spec_defect
-from atc.github import pulls
+from atc.github import issues, pulls
 from atc.github.apps import GitHubApps
-from atc.github.client import GitHubClient, GitHubUnavailable
+from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.verdicts import _Poster
 from tests import harness
 from tests.fakegithub import API, PRIVATE_KEYS, WEB, FakeGitHub
 
@@ -160,3 +164,120 @@ def test_request_history_is_read_across_pages(world):
     assert request() is True
     assert request() is True
     assert len(requests(fake)) == 1
+
+
+@pytest.fixture
+def poster(world):
+    fake, client, _ = world
+    fake.add_installation(
+        12,
+        "reviewer",
+        {"id": 900, "login": "acme", "type": "Organization"},
+        [{"id": 42, "full_name": REPO, "private": True}],
+    )
+    apps = GitHubApps.from_settings(
+        harness.settings(None).apps, client, private_keys=PRIVATE_KEYS
+    )
+    packet = {
+        "pr": {"number": 12, "head_sha": SHA},
+        "files": ["db/migrations/0006.sql"],
+        "pr_class": "feature",
+    }
+    scope = SimpleNamespace(
+        job=SimpleNamespace(packet=packet, repo_id=42),
+        repo=REPO,
+        project_name="P",
+        project_config={"obligatory_reviewers": {REPO: ["bob", "acme/db"]}},
+        org_login="acme",
+        atc_installation_id=11,
+        reviewer_installation_id=12,
+    )
+    return _Poster(SimpleNamespace(github=client, apps=apps), scope, "spec-defect-job")
+
+
+def defect_verdict():
+    return {
+        "verdict": {
+            "repo": REPO,
+            "pr": 12,
+            "head_sha": SHA,
+            "verdict": "REQUEST_CHANGES",
+            "findings": "- [BLOCKING] app.py:1 — production hazard (spec: defect)",
+        }
+    }
+
+
+@pytest.mark.parametrize("phase", ["lost-request-response", "before-verdict"])
+@pytest.mark.parametrize("answered", ["reviewed", "review_request_removed"])
+def test_overlapping_holds_do_not_notify_again_after_human_answers(
+    world, poster, monkeypatch, phase, answered
+):
+    fake, client, _ = world
+    real = client.request
+
+    def interrupt(method, path, **kwargs):
+        if method == "POST":
+            if phase == "lost-request-response" and path.endswith(
+                "/requested_reviewers"
+            ):
+                fake.fail_writes = 1
+            elif phase == "before-verdict" and path.endswith("/reviews"):
+                raise GitHubUnavailable(503, kwargs["what"])
+        return real(method, path, **kwargs)
+
+    monkeypatch.setattr(client, "request", interrupt)
+    with pytest.raises(GitHubUnavailable):
+        poster.pr_review("succeeded", defect_verdict())
+    assert len(requests(fake)) == 1
+    assert fake.reviews.get((REPO, 12), []) == []
+    fake.timelines[REPO, 12].append(
+        {
+            "event": answered,
+            "user": {"login": "bob"},
+            "requested_reviewer": {"login": "bob"},
+            "commit_id": SHA,
+        }
+    )
+
+    monkeypatch.setattr(client, "request", real)
+    posted = poster.pr_review("succeeded", defect_verdict())
+    assert posted.state == "posted" and posted.spec_defect_hold
+    assert not posted.fail_job
+    (request,) = requests(fake)
+    assert request["body"] == {"reviewers": ["bob"], "team_reviewers": ["db"]}
+    (explanation,) = fake.comments[REPO, 12]
+    why = explanation["body"]
+    assert spec_defect.reason(1).text in why
+    assert spec_defect.reason(1).action in why
+    policy = issues.restricted_reason(poster.packet["files"])
+    assert policy.text in why and policy.action in why
+    assert '- `"db/migrations/0006.sql"`' in why
+    (review,) = fake.reviews[REPO, 12]
+    assert review["body"].startswith(rc.POLICY_HOLD_MARKER)
+    assert spec_defect.NOTICE in review["body"]
+    assert review["state"] == "CHANGES_REQUESTED"
+
+
+@pytest.mark.parametrize("refusal", ["no-humans", "draft", "error"])
+def test_overlapping_holds_preserve_restricted_policy_on_refusal(
+    world, poster, monkeypatch, refusal
+):
+    fake, client, _ = world
+    if refusal == "no-humans":
+        poster.scope.project_config = {}
+    elif refusal == "draft":
+        fake.pulls[REPO, 12]["draft"] = True
+    else:
+        real = client.request
+
+        def refuse(method, path, **kwargs):
+            if method == "POST" and path.endswith("/requested_reviewers"):
+                raise GitHubError(422, kwargs["what"])
+            return real(method, path, **kwargs)
+
+        monkeypatch.setattr(client, "request", refuse)
+    posted = poster.pr_review("succeeded", defect_verdict())
+    assert posted.state == "withheld"
+    assert posted.fail_job is (refusal != "draft")
+    assert requests(fake) == []
+    assert fake.reviews.get((REPO, 12), []) == []

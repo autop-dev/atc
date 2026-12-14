@@ -502,33 +502,6 @@ class _Poster:
         spec_defect_hold = defect_count > 0
         if spec_defect_hold:
             body = f"{spec_defect.MARKER}\n{spec_defect.NOTICE}\n\n{body}".strip()
-            humans = self._humans(config, pull)
-            if not humans:
-                log.warning(
-                    "spec-defect hold has no configured human reviewer; continuing"
-                )
-            else:
-                try:
-                    requested = pulls.request_reviewers(
-                        self.gh,
-                        self._atc(),
-                        self.repo,
-                        self.number,
-                        humans,
-                        reason=spec_defect.reason(defect_count),
-                        author=self.bots["atc"],
-                        head=self.sha,
-                        once_per_head=True,
-                    )
-                    if not requested:
-                        log.warning("spec-defect reviewer request refused; continuing")
-                except GitHubUnavailable:
-                    raise
-                except GitHubError as exc:
-                    log.warning(
-                        "spec-defect reviewer request failed (%s); continuing",
-                        exc.status,
-                    )
         restricted = rc.policy_restricted_files(
             self.packet.get("files") or [], config.automerge, self.repo
         )
@@ -553,39 +526,69 @@ class _Poster:
                 + "\n".join(f"- `{f}`" for f in restricted)
                 + (f"\n\n{body}" if body else "")
             )
+        if restricted or spec_defect_hold:
+            reason = spec_defect.reason(defect_count)
+            if restricted:
+                policy_reason = issues.restricted_reason(restricted)
+                reason = (
+                    dataclasses.replace(
+                        reason,
+                        text=f"{reason.text}\n\n{policy_reason.text}",
+                        action=f"{reason.action} {policy_reason.action}",
+                        paths=policy_reason.paths,
+                    )
+                    if spec_defect_hold
+                    else policy_reason
+                )
             humans = self._humans(config, pull)
             if not humans:
-                return Posted(
-                    "withheld",
-                    "human review required for restricted paths; configure an "
-                    "obligatory reviewer or target human reviewer",
-                    fail_job=True,
-                )
-            try:
-                if not pulls.request_reviewers(
-                    self.gh,
-                    self._atc(),
-                    self.repo,
-                    self.number,
-                    humans,
-                    reason=issues.restricted_reason(restricted),
-                    author=self.bots["atc"],
-                    head=self.sha,  # the files' head, not a later push
-                ):
+                if restricted:
                     return Posted(
-                        "withheld", "PR is not open and ready for human review"
+                        "withheld",
+                        "human review required for restricted paths; configure an "
+                        "obligatory reviewer or target human reviewer",
+                        fail_job=True,
                     )
-            except GitHubUnavailable:
-                # Leave posting retryable: no verdict has been posted yet.
-                raise
-            except GitHubError as exc:
-                log.warning("restricted-path reviewer request failed: %s", exc)
-                return Posted(
-                    "withheld",
-                    "human review required for restricted paths; reviewer "
-                    f"request failed ({exc.status})",
-                    fail_job=True,
+                log.warning(
+                    "spec-defect hold has no configured human reviewer; continuing"
                 )
+            else:
+                try:
+                    # Both holds ask the same humans. Reconcile the combined
+                    # request even after a human has answered (FR-007).
+                    requested = pulls.request_reviewers(
+                        self.gh,
+                        self._atc(),
+                        self.repo,
+                        self.number,
+                        humans,
+                        reason=reason,
+                        author=self.bots["atc"],
+                        head=self.sha,  # the files' head, not a later push
+                        once_per_head=spec_defect_hold,
+                    )
+                    if not requested:
+                        if restricted:
+                            return Posted(
+                                "withheld", "PR is not open and ready for human review"
+                            )
+                        log.warning("spec-defect reviewer request refused; continuing")
+                except GitHubUnavailable:
+                    # Leave posting retryable: no verdict has been posted yet.
+                    raise
+                except GitHubError as exc:
+                    if restricted:
+                        log.warning("restricted-path reviewer request failed: %s", exc)
+                        return Posted(
+                            "withheld",
+                            "human review required for restricted paths; reviewer "
+                            f"request failed ({exc.status})",
+                            fail_job=True,
+                        )
+                    log.warning(
+                        "spec-defect reviewer request failed (%s); continuing",
+                        exc.status,
+                    )
         continuity = rc.continuity_from_wire(self.packet.get("continuity"))
         if continuity is not None:
             body = rc.with_review_continuity(
