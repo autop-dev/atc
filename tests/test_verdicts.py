@@ -15,6 +15,7 @@ import logging
 
 import pytest
 
+from atc import actions
 from atc.api import runner_v1
 from atc.flows import review_context as rc
 from atc.flows import review_range, spec_defect
@@ -82,6 +83,9 @@ class World:
 
     def complete(self, job, outcome, action="complete"):
         return self.runner.lease(job, action, outcome=outcome)
+
+    def run_actions(self):
+        return actions.run_due(self.api.app.state.services)
 
     def posts(self, job_id):
         with self.api.db.transaction() as conn:
