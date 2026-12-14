@@ -544,7 +544,8 @@ class _Poster:
                 body,
                 continuity,
                 reviewed_commit=self.sha,
-                full_scope=self.packet.get("incremental") is None,
+                full_scope=self.packet.get("incremental") is None
+                and not coverage.partial,
             )
         if coverage.partial:
             body, more = rc.split_oversized_review_body(body, lambda text: text)

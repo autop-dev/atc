@@ -8,6 +8,7 @@ when the Reviewer (verdicts, pre-review) or Coder (status table) bot wrote it.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from atc import protocol
@@ -355,6 +356,43 @@ def test_no_provable_full_review_sends_full_diff(api, alice):
     api.fake.compares[("acme/app", OLD, SHA)] = _comparison(_changed("app.py", 1))
 
     assert _packet(api, who, project)[1]["packet"]["incremental"] is None
+
+
+@pytest.mark.parametrize("compare_start", [BASE, OLD, MOVED])
+def test_non_json_compare_sends_full_diff(api, alice, monkeypatch, compare_start):
+    who, project = alice
+    finding = "- [BLOCKING] app.py:1 — still broken (spec: none)"
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review(
+            "APPROVED",
+            _review_body(review_range.FULL_SCOPE_LINE, OLD),
+            at="2026-01-01T00:00:00Z",
+        ),
+        _review(
+            "CHANGES_REQUESTED",
+            _review_body("Reviewed commit range: `b...d`.", MOVED, findings=finding),
+            at="2026-01-02T00:00:00Z",
+        ),
+    ]
+    _base_comparison(api)
+    for start in (OLD, MOVED):
+        api.fake.compares[("acme/app", start, SHA)] = _comparison(_changed("app.py", 1))
+    compare = api.fake._compare
+    malformed_requests = []
+
+    def non_json_compare(bearer, path):
+        if path == f"/repos/acme/app/compare/{compare_start}...{SHA}":
+            malformed_requests.append(path)
+            return httpx.Response(200, text="<html>Unavailable</html>")
+        return compare(bearer, path)
+
+    monkeypatch.setattr(api.fake, "_compare", non_json_compare)
+
+    packet = _packet(api, who, project)[1]["packet"]
+    assert len(malformed_requests) == 1
+    assert packet["incremental"] is None
+    assert any(finding in anchor for anchor in packet["anchors"])
 
 
 def test_full_rereview_keeps_prior_findings_anchor(api, alice):
