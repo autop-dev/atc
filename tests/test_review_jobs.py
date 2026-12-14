@@ -12,7 +12,7 @@ import pytest
 
 from atc import protocol
 from atc.api import runner_v1
-from atc.flows import gates, mention_context, rubric
+from atc.flows import gates, mention_context, review_range, rubric
 from atc.flows import review_context as rc
 from atc.store import counters
 from tests.conftest import requires_db
@@ -86,6 +86,29 @@ def _packet(api, who, project, kind="pr_review", **extra):
 
 def _review(state, body, *, at, user=REVIEWER):
     return {"user": {"login": user}, "state": state, "body": body, "submitted_at": at}
+
+
+def _review_body(scope, commit, *, findings="", continuity=None):
+    body = scope + (f"\n\n{findings}" if findings else "")
+    return rc.with_review_continuity(
+        body,
+        continuity or rc.ReviewContinuity("main", MERGE_BASE),
+        reviewed_commit=commit,
+    )
+
+
+def _comparison(*files, status="ahead"):
+    return {"status": status, "files": list(files)}
+
+
+def _changed(filename, additions, deletions=0):
+    return {"filename": filename, "additions": additions, "deletions": deletions}
+
+
+def _base_comparison(api):
+    api.fake.compares[("acme/app", BASE, SHA)] = {
+        "merge_base_commit": {"sha": MERGE_BASE}
+    }
 
 
 def test_pr_review_packet_is_bound_to_the_head_with_the_manifest(api, alice):
@@ -222,7 +245,7 @@ def test_a_review_posted_after_the_head_moved_is_not_a_round(api, alice):
     assert r.status_code == 422 and "review rounds exhausted (2 of 2)" in r.text
 
 
-def test_a_prior_verdict_with_continuity_anchors_an_incremental_review(api, alice):
+def test_small_delta_since_full_review_keeps_commit_range(api, alice):
     who, project = alice
     api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE, files=["a.py", "b.py"])
     continuity = rc.ReviewContinuity("main", MERGE_BASE)
@@ -239,7 +262,7 @@ def test_a_prior_verdict_with_continuity_anchors_an_incremental_review(api, alic
     }
     api.fake.compares[("acme/app", OLD, SHA)] = {
         "status": "ahead",
-        "files": [{"filename": "b.py"}],
+        "files": [_changed("b.py", 50, 50)],
     }
     api.fake.comments[("acme/app", 12)] = [
         {
@@ -256,6 +279,158 @@ def test_a_prior_verdict_with_continuity_anchors_an_incremental_review(api, alic
     assert blockers.startswith("=== ROUND 2 — UNRESOLVED FINDINGS")
     assert "- [BLOCKING] a.py:1 — bug" in blockers
     assert "=== CODER STATUS TABLE ===" in blockers
+
+
+def test_large_delta_since_full_review_sends_full_diff(api, alice):
+    who, project = alice
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    body = _review_body(review_range.FULL_SCOPE_LINE, OLD)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review("APPROVED", body, at="2026-01-01T00:00:00Z")
+    ]
+    _base_comparison(api)
+    api.fake.compares[("acme/app", OLD, SHA)] = _comparison(_changed("app.py", 101))
+
+    assert _packet(api, who, project)[1]["packet"]["incremental"] is None
+
+
+def test_restricted_path_since_full_review_sends_full_diff(api):
+    config = {
+        **REVIEW_ON,
+        "automerge": {"restricted_paths": ["deploy/**"]},
+    }
+    who, project = _project(api, config)
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    body = _review_body(review_range.FULL_SCOPE_LINE, OLD)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review("APPROVED", body, at="2026-01-01T00:00:00Z")
+    ]
+    _base_comparison(api)
+    api.fake.compares[("acme/app", OLD, SHA)] = _comparison(
+        _changed("deploy/release.sh", 1)
+    )
+
+    assert _packet(api, who, project)[1]["packet"]["incremental"] is None
+
+
+def test_delta_is_counted_from_last_full_review_across_range_reviews(api, alice):
+    who, project = alice
+    first_range = "c" * 40
+    previous = "d" * 40
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review(
+            "APPROVED",
+            _review_body(review_range.FULL_SCOPE_LINE, OLD),
+            at="2026-01-01T00:00:00Z",
+        ),
+        _review(
+            "APPROVED",
+            _review_body("Reviewed commit range: `b...c`.", first_range),
+            at="2026-01-02T00:00:00Z",
+        ),
+        _review(
+            "APPROVED",
+            _review_body("Reviewed commit range: `c...d`.", previous),
+            at="2026-01-03T00:00:00Z",
+        ),
+    ]
+    _base_comparison(api)
+    api.fake.compares[("acme/app", previous, SHA)] = _comparison(_changed("app.py", 60))
+    api.fake.compares[("acme/app", OLD, SHA)] = _comparison(_changed("app.py", 180))
+
+    assert _packet(api, who, project)[1]["packet"]["incremental"] is None
+
+
+def test_no_provable_full_review_sends_full_diff(api, alice):
+    who, project = alice
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    ranged = _review_body("Reviewed commit range: `0...b`.", OLD)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review("APPROVED", ranged, at="2026-01-01T00:00:00Z")
+    ]
+    _base_comparison(api)
+    api.fake.compares[("acme/app", OLD, SHA)] = _comparison(_changed("app.py", 1))
+
+    assert _packet(api, who, project)[1]["packet"]["incremental"] is None
+
+
+def test_full_rereview_keeps_prior_findings_anchor(api, alice):
+    who, project = alice
+    previous = "d" * 40
+    finding = "- [BLOCKING] app.py:1 — still broken (spec: none)"
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review(
+            "APPROVED",
+            _review_body(review_range.FULL_SCOPE_LINE, OLD),
+            at="2026-01-01T00:00:00Z",
+        ),
+        _review(
+            "CHANGES_REQUESTED",
+            _review_body("Reviewed commit range: `b...d`.", previous, findings=finding),
+            at="2026-01-02T00:00:00Z",
+        ),
+    ]
+    _base_comparison(api)
+    api.fake.compares[("acme/app", previous, SHA)] = _comparison(_changed("app.py", 1))
+    api.fake.compares[("acme/app", OLD, SHA)] = _comparison(_changed("app.py", 101))
+
+    packet = _packet(api, who, project)[1]["packet"]
+    assert packet["incremental"] is None
+    assert any(finding in anchor for anchor in packet["anchors"])
+
+
+def test_forced_rereview_stays_full(api, alice):
+    who, project = alice
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review(
+            "APPROVED",
+            _review_body(review_range.FULL_SCOPE_LINE, OLD),
+            at="2026-01-01T00:00:00Z",
+        )
+    ]
+    _base_comparison(api)
+
+    packet = _packet(api, who, project, forced=True)[1]["packet"]
+    assert packet["forced"] is True and packet["incremental"] is None
+
+
+def test_packet_shape_and_protocol_unchanged(api, alice):
+    who, project = alice
+    api.fake.add_pull("acme/app", 12, sha=SHA, base_sha=BASE)
+    api.fake.reviews[("acme/app", 12)] = [
+        _review(
+            "APPROVED",
+            _review_body(review_range.FULL_SCOPE_LINE, OLD),
+            at="2026-01-01T00:00:00Z",
+        )
+    ]
+    _base_comparison(api)
+    api.fake.compares[("acme/app", OLD, SHA)] = _comparison(_changed("app.py", 1))
+
+    packet = _packet(api, who, project)[1]["packet"]
+    assert set(packet) == {
+        "pr",
+        "pr_class",
+        "forced",
+        "operator_note",
+        "files",
+        "incremental",
+        "anchors",
+        "skip_files",
+        "limits",
+        "route",
+        "prompt_append",
+        "continuity",
+        "approval_gate",
+    }
+    assert packet["incremental"] is None or set(packet["incremental"]) == {
+        "start",
+        "files",
+    }
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 38)
 
 
 def test_verdicts_and_comments_from_other_authors_are_not_trusted(api, alice):

@@ -32,7 +32,9 @@ from atc.flows import (
     epic_routing,
     implement,
     implementation_hold,
+    mergepolicy,
     read_repos,
+    review_range,
     review_rounds,
     rubric,
 )
@@ -342,7 +344,24 @@ def build_pr_review_job(
         except GitHubError:
             delta_files = None
         if delta_files is not None:
-            incremental = {"start": previous.commit, "files": delta_files}
+            full = review_range.last_full_review_commit(
+                reviews, reads.bots["reviewer"], continuity
+            )
+            if full:
+                try:
+                    since_full = (
+                        delta
+                        if full == previous.commit
+                        else pulls.compare(gh, token, reads.repo, full, sha)
+                    )
+                except GitHubError:
+                    since_full = None
+                if since_full is not None and not review_range.requires_full(
+                    since_full,
+                    mergepolicy.restricted_paths_for(config.automerge, reads.repo),
+                    config.review_skip_files,
+                ):
+                    incremental = {"start": previous.commit, "files": delta_files}
     try:
         # Protocol 32 (control C90): the reviewer gets the pinned files, not
         # only the anchor's excerpt. Best-effort, as the anchor is: a spec

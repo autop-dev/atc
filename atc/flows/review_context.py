@@ -215,8 +215,10 @@ def reviewed_commit_from_body(body: str) -> str:
 
 def review_scope_body(start: str | None, end: str) -> str:
     """Describe the actual coverage in the review/comment visible on GitHub."""
+    from atc.flows.review_range import FULL_SCOPE_LINE
+
     return (
-        "Reviewed scope: full PR diff."
+        FULL_SCOPE_LINE
         if start is None
         else f"Reviewed commit range: `{start}...{end}`."
     )
