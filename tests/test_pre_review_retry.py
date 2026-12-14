@@ -583,6 +583,7 @@ def test_a_pushed_repair_queues_one_fresh_review_even_after_a_coder_sweep(
         "__typename": "Bot" if author == "autop-coder" else "User",
     }
     api.fake.pulls[("acme/app", 12)]["created_at"] = "2026-01-01T00:00:00Z"
+    api.fake.pulls[("acme/app", 12)]["labels"] = [{"name": "autop"}]
     job = pre.job("pre_review")
     api.fake.pulls[("acme/app", 12)]["head"]["sha"] = MOVED
     block = pre_block(
@@ -602,11 +603,18 @@ def test_a_pushed_repair_queues_one_fresh_review_even_after_a_coder_sweep(
     assert _counter(api, pre.project) == (1, {"head": SHA})
     assert api.fake.pulls[("acme/app", 12)]["draft"] is True
     assert _comments(api) == [] and _publication_writes(api) == []
+    before_sweep = _pre_review_jobs(api)
+    assert [review["state"] for review in before_sweep] == ["succeeded", "queued"]
+    assert before_sweep[-1]["packet"]["pr"]["head_sha"] == MOVED
     if author == "autop-coder":
         project = WorkspaceStore(api.db, pre.who.workspace_id).project(pre.project)
-        sweep.run(api.app.state.services, project)
+        report = sweep.run(api.app.state.services, project)
+        assert report["dispatched"] == [
+            {"kind": "pre_review", "target": "acme/app#12", "state": "queued"}
+        ]
         pre.run_actions()
     reviews = _pre_review_jobs(api)
+    assert [review["id"] for review in reviews] == [r["id"] for r in before_sweep]
     assert [review["state"] for review in reviews] == ["succeeded", "queued"]
     assert reviews[-1]["packet"]["pr"]["head_sha"] == MOVED
 
