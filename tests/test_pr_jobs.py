@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from atc.flows import pr_jobs
+from atc.flows import pr_jobs, spec_defect
 from atc.flows import review_context as rc
 from tests.conftest import requires_db
 
@@ -206,6 +206,19 @@ def test_a_bot_round_with_only_nits_costs_no_run(api, alice):
     _review(api, 502, "- [SHOULD] a.py:1 — nicer (spec: none)")
     r = _create(who, project, "address_review", pr=12, review_id=502)
     assert r.status_code == 422 and "no BLOCKING finding" in r.text
+
+
+def test_repair_from_held_reviewer_review_is_refused(api, alice):
+    who, project = alice
+    _review(
+        api,
+        505,
+        f"{spec_defect.MARKER}\n{spec_defect.NOTICE}\n\n"
+        "- [BLOCKING] app.py:1 — hazard (spec: defect)",
+    )
+    r = _create(who, project, "address_review", pr=12, review_id=505)
+    assert r.status_code == 422
+    assert "spec-defect hold — waiting for a person's decision" in r.text
 
 
 def _gate(who, project, gate):

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from json import JSONDecodeError
 from typing import Any
 
 from atc import projectconfig, protocol, routing
@@ -32,7 +33,9 @@ from atc.flows import (
     epic_routing,
     implement,
     implementation_hold,
+    mergepolicy,
     read_repos,
+    review_range,
     review_rounds,
     rubric,
 )
@@ -324,7 +327,7 @@ def build_pr_review_job(
         comparison = (
             pulls.compare(gh, token, reads.repo, base_sha, sha) if base_sha else None
         )
-    except GitHubError:
+    except (GitHubError, JSONDecodeError):
         comparison = None
     continuity = rc.continuity_from(pull, comparison)
     previous = rc.latest_reviewer_verdict(reviews, reads.bots["reviewer"], continuity)
@@ -339,10 +342,27 @@ def build_pr_review_job(
         try:
             delta = pulls.compare(gh, token, reads.repo, previous.commit, sha)
             delta_files = rc.compare_changed_files(delta)
-        except GitHubError:
+        except (GitHubError, JSONDecodeError):
             delta_files = None
         if delta_files is not None:
-            incremental = {"start": previous.commit, "files": delta_files}
+            full = review_range.last_full_review_commit(
+                reviews, reads.bots["reviewer"], continuity
+            )
+            if full:
+                try:
+                    since_full = (
+                        delta
+                        if full == previous.commit
+                        else pulls.compare(gh, token, reads.repo, full, sha)
+                    )
+                except (GitHubError, JSONDecodeError):
+                    since_full = None
+                if since_full is not None and not review_range.requires_full(
+                    since_full,
+                    mergepolicy.restricted_paths_for(config.automerge, reads.repo),
+                    config.review_skip_files,
+                ):
+                    incremental = {"start": previous.commit, "files": delta_files}
     try:
         # Protocol 32 (control C90): the reviewer gets the pinned files, not
         # only the anchor's excerpt. Best-effort, as the anchor is: a spec

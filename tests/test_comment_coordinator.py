@@ -13,6 +13,7 @@ from atc.flows import (
     comment_coordinator,
     comment_guard,
     comment_intake,
+    comment_observe,
 )
 from atc.store.comment_requests import CommentRequestStore
 from atc.store.workspace import WorkspaceStore
@@ -256,6 +257,74 @@ def test_unified_review_repair_review(unified, api):
     )
     assert clean.state == "succeeded"
     assert [change[1] for change in clean.changes] == ["skipped", "skipped"]
+
+
+def test_unified_held_review_starts_no_conditional_repair(unified, api):
+    """SC-003: a held first review blocks every later automatic stage."""
+    world, project = unified
+    api.fake.add_pull(APP["full_name"], 20, sha=SHA, ref="feat/issue-20")
+    invocation = _source(api, 20, 521, "review then fix", pr=True)
+    review = _validated(api, project, invocation, "review", number=20, head=SHA)
+    store, request = _request(
+        api, world, project, invocation, "review_fix_review", review
+    )
+
+    first = comment_coordinator.advance(
+        api.app.state.services,
+        project,
+        APP["id"],
+        str(request["id"]),
+        request["revision"],
+        review,
+    )
+    assert first.job is not None and first.job.kind == "pr_review"
+    claimed = world.runner.claim().json()["job"]
+    assert claimed["job_id"] == first.job.id
+    result = world.report(
+        claimed,
+        {
+            "verdict": {
+                "repo": APP["full_name"],
+                "pr": 20,
+                "head_sha": SHA,
+                "verdict": "REQUEST_CHANGES",
+                "findings": (
+                    "- [BLOCKING] app.py:1 — production hazard (spec: defect)"
+                ),
+                "range_start": None,
+                "oversized": [],
+            }
+        },
+    )
+    assert result.status_code == 200 and result.json()["job_state"] == "succeeded"
+
+    observed = comment_observe.observe(store, str(request["id"]), 0)
+    assert observed.state == "blocked"
+    assert observed.reason == "review has a spec-defect hold"
+    current = store.get(str(request["id"]))
+    repair = _validated(api, project, invocation, "code", head=SHA)
+    advanced = comment_coordinator.advance(
+        api.app.state.services,
+        project,
+        APP["id"],
+        str(request["id"]),
+        current["revision"],
+        repair,
+    )
+
+    assert advanced.state == "blocked" and advanced.job is None
+    assert [step["state"] for step in store.get(str(request["id"]))["steps"]] == [
+        "blocked",
+        "blocked",
+        "blocked",
+    ]
+    with api.db.transaction() as conn:
+        count = conn.execute(
+            "SELECT count(*) AS n FROM jobs WHERE workspace_id = %s "
+            "AND project_id = %s AND kind = 'address_review'",
+            (world.workspace_id, project.id),
+        ).fetchone()["n"]
+    assert count == 0
 
 
 def test_unified_sequence_blocked(unified, api, monkeypatch):
