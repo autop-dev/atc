@@ -16,6 +16,14 @@ def _integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _scope_line(body: str) -> str:
+    """Return the first plane-authored scope declaration in a review body."""
+    for line in body.splitlines():
+        if line == FULL_SCOPE_LINE or line.startswith("Reviewed commit range: `"):
+            return line
+    return ""
+
+
 def last_full_review_commit(
     reviews: Iterable[Mapping[str, Any]],
     reviewer_bot: str,
@@ -43,7 +51,7 @@ def last_full_review_commit(
             parsed is None
             or parsed[0] != continuity
             or not commit
-            or FULL_SCOPE_LINE not in parsed[1].splitlines()
+            or _scope_line(parsed[1]) != FULL_SCOPE_LINE
         ):
             continue
         candidate = (str(review.get("submitted_at") or ""), commit)
@@ -70,15 +78,19 @@ def requires_full(
         if not isinstance(item, Mapping):
             return True
         name = item.get("filename")
+        previous_name = item.get("previous_filename")
         additions = item.get("additions")
         deletions = item.get("deletions")
         if (
             not isinstance(name, str)
+            or (previous_name is not None and not isinstance(previous_name, str))
             or not _integer(additions)
             or not _integer(deletions)
         ):
             return True
         names.append(name)
+        if previous_name:
+            names.append(previous_name)
         counted.append((name, additions, deletions))
     if rc.restricted_files(names, restricted):
         return True

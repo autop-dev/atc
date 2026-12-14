@@ -56,6 +56,20 @@ def test_last_full_review_commit_picks_newest_full_scope_with_continuity():
     assert review_range.last_full_review_commit(reviews, REVIEWER, CONTINUITY) == SECOND
 
 
+def test_last_full_review_commit_ignores_quoted_full_scope_in_range_review():
+    reviews = [
+        _review(review_range.FULL_SCOPE_LINE, FIRST, "2026-01-01T00:00:00Z"),
+        _review(
+            "Reviewed commit range: `a...b`.\n\nQuoted prior finding:\n"
+            + review_range.FULL_SCOPE_LINE,
+            SECOND,
+            "2026-01-02T00:00:00Z",
+        ),
+    ]
+
+    assert review_range.last_full_review_commit(reviews, REVIEWER, CONTINUITY) == FIRST
+
+
 def test_last_full_review_commit_empty_without_continuity_or_full_review():
     ranged = [_review("Reviewed commit range: `a...b`.", SECOND, "2026-01-01")]
     assert review_range.last_full_review_commit(ranged, REVIEWER, CONTINUITY) == ""
@@ -74,6 +88,16 @@ def test_requires_full_on_restricted_path():
     assert review_range.requires_full(
         _compare(_file("deploy/release.sh", 1)), ("deploy/**",), ()
     )
+
+
+def test_requires_full_when_rename_source_is_restricted():
+    renamed = {
+        "filename": "scripts/release.sh",
+        "previous_filename": "deploy/release.sh",
+        "additions": 0,
+        "deletions": 0,
+    }
+    assert review_range.requires_full(_compare(renamed), ("deploy/**",), ())
 
 
 def test_skip_files_excluded_from_line_count():

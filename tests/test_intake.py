@@ -1544,7 +1544,7 @@ def test_the_last_rounds_fix_gets_one_bounded_verification(
     ]
     merge_base = "9" * 40
     fake.reviews[("acme/app", 12)][-1]["body"] = rc.with_review_continuity(
-        "changes",
+        "Reviewed scope: full PR diff.\n\nchanges",
         rc.ReviewContinuity("main", merge_base),
         reviewed_commit=previous,
     )
@@ -1553,7 +1553,7 @@ def test_the_last_rounds_fix_gets_one_bounded_verification(
     }
     fake.compares[("acme/app", previous, verified)] = {
         "status": "ahead",
-        "files": [{"filename": "fixed.py"}],
+        "files": [{"filename": "fixed.py", "additions": 1, "deletions": 0}],
     }
 
     send(
