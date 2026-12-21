@@ -37,22 +37,6 @@ from atc.github import issues, pulls, reads
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.store import actions as outbox
 
-_AUTO_MERGE = """
-mutation Arm($id: ID!) {
-  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
-    pullRequest { number }
-  }
-}
-""".strip()
-
-_DISABLE_AUTO_MERGE = """
-mutation Disarm($id: ID!) {
-  disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
-    pullRequest { number }
-  }
-}
-""".strip()
-
 
 def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
     """The PR in the core's `gh pr view --json` shape, plus the review-request
@@ -202,12 +186,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
         )
     except GitHubUnavailable:
         if pr.get("autoMergeRequest") is not None:
-            gh.graphql(
-                _DISABLE_AUTO_MERGE,
-                {"id": pr["id"]},
-                bearer=token,
-                what="disablePullRequestAutoMerge",
-            )
+            pulls.disable_auto_merge(gh, token, pr["id"])
         raise
     if declared_gates.clear_passed_hold(ctx, repo_id, repo, pr, declared):
         reasons = ["declared-ci-gate-hold-clearing"]
@@ -225,12 +204,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
         reasons.extend(mp.declared_check_reasons(pr.get("statusCheckRollup"), declared))
         if reasons:
             if pr.get("autoMergeRequest") is not None:
-                gh.graphql(
-                    _DISABLE_AUTO_MERGE,
-                    {"id": pr["id"]},
-                    bearer=token,
-                    what="disablePullRequestAutoMerge",
-                )
+                pulls.disable_auto_merge(gh, token, pr["id"])
             _escalate_missing_declared_gate(ctx, repo_id, repo, pr, declared, reasons)
             _record(ctx, repo_id, pr, "wait", reasons)
             return "wait:" + ",".join(reasons)
@@ -248,12 +222,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
         and declared is not None
         and declared.ci()
     ):
-        gh.graphql(
-            _DISABLE_AUTO_MERGE,
-            {"id": pr["id"]},
-            bearer=token,
-            what="disablePullRequestAutoMerge",
-        )
+        pulls.disable_auto_merge(gh, token, pr["id"])
     _escalate_missing_declared_gate(ctx, repo_id, repo, pr, declared, reasons)
     snapshot = list(reasons) + (
         ["restricted-path-human-review-required"] if restricted else []
@@ -267,14 +236,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
     if stale := _freshen(ctx, repo_id, repo, pr):
         return stale
     try:
-        gh.request(
-            "PUT",
-            f"/repos/{repo}/pulls/{int(number)}/merge",
-            what="PUT /repos/{repo}/pulls/{number}/merge",
-            bearer=token,
-            json={"merge_method": "squash", "sha": pr["headRefOid"]},
-            ok=(200,),
-        )
+        pulls.merge_squash(gh, token, repo, number, pr["headRefOid"])
     except GitHubError as exc:
         _record(
             ctx, repo_id, pr, "merge-failed", [f"merge-command-failed:{exc.status}"]
@@ -655,12 +617,7 @@ def _arm(ctx, repo_id: int, repo: str, pr: dict, *, head_fenced: bool = False) -
         return "wait:epic-base: PR changed before arming"
     gh, token = ctx.svc.github, ctx.token
     if pr.get("autoMergeRequest") is not None and head_fenced:
-        gh.graphql(
-            _DISABLE_AUTO_MERGE,
-            {"id": pr["id"]},
-            bearer=token,
-            what="disablePullRequestAutoMerge",
-        )
+        pulls.disable_auto_merge(gh, token, pr["id"])
     elif pr.get("autoMergeRequest") is not None:
         _record(ctx, repo_id, pr, "already-armed", [])
         return "already-armed"
@@ -668,14 +625,7 @@ def _arm(ctx, repo_id: int, repo: str, pr: dict, *, head_fenced: bool = False) -
         return stale
     try:
         if (pr.get("mergeStateStatus") or "").upper() in mp.SAFE_MERGE_STATES:
-            gh.request(
-                "PUT",
-                f"/repos/{repo}/pulls/{int(pr['number'])}/merge",
-                what="PUT /repos/{repo}/pulls/{number}/merge",
-                bearer=token,
-                json={"merge_method": "squash", "sha": pr["headRefOid"]},
-                ok=(200,),
-            )
+            pulls.merge_squash(gh, token, repo, int(pr["number"]), pr["headRefOid"])
             _forget(ctx, repo_id, pr["number"])
             return "merged"
         if head_fenced:
@@ -683,12 +633,7 @@ def _arm(ctx, repo_id: int, repo: str, pr: dict, *, head_fenced: bool = False) -
             reasons = [f"merge-state-not-safe:{state}"]
             _record(ctx, repo_id, pr, "wait", reasons)
             return "wait:" + ",".join(reasons)
-        gh.graphql(
-            _AUTO_MERGE,
-            {"id": pr["id"]},
-            bearer=token,
-            what="enablePullRequestAutoMerge",
-        )
+        pulls.enable_auto_merge(gh, token, pr["id"])
     except GitHubError as exc:
         _record(ctx, repo_id, pr, f"arm-failed:{exc.status}", [])
         return f"arm-failed:{exc.status}"

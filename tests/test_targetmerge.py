@@ -276,14 +276,13 @@ def test_declared_check_merge_is_fenced_to_the_evaluated_head(
             "conclusion": "SUCCESS",
         }
     ]
-    original = ctx.svc.github.request
+    original = pulls.merge_squash
 
-    def move_head_before_merge(method, path, **kwargs):
-        if method == "PUT" and path.endswith("/merge"):
-            pull["head"]["sha"] = "b" * 40
-        return original(method, path, **kwargs)
+    def move_head_before_merge(client, token, repo, number, sha):
+        pull["head"]["sha"] = "b" * 40
+        return original(client, token, repo, number, sha)
 
-    monkeypatch.setattr(ctx.svc.github, "request", move_head_before_merge)
+    monkeypatch.setattr(pulls, "merge_squash", move_head_before_merge)
 
     assert _consider(ctx) == "arm-failed:409"
     assert not pull.get("merged")
@@ -291,6 +290,29 @@ def test_declared_check_merge_is_fenced_to_the_evaluated_head(
     assert not [
         write for write in fake.writes if write["what"] in {"merge", "auto_merge"}
     ]
+
+
+def test_merge_refusal_reaches_same_handler(family, ctx, monkeypatch):  # noqa: F811
+    world = _ready(family, ctx)
+    calls = []
+
+    def refused(*args):
+        calls.append(args)
+        raise GitHubError(409, "merge")
+
+    monkeypatch.setattr(pulls, "merge_squash", refused)
+
+    assert _consider(ctx) == "merge-failed:409"
+    assert calls == [(ctx.svc.github, ctx.token, REPO, PR, SHA)]
+    assert not [write for write in world.api.fake.writes if write["what"] == "merge"]
+    with world.api.db.transaction() as conn:
+        snapshot = conn.execute(
+            "SELECT payload FROM pr_snapshots WHERE workspace_id = %s "
+            "AND repo_id = %s AND pr_number = %s",
+            (world.workspace_id, APP["id"], PR),
+        ).fetchone()["payload"]
+    assert snapshot["decision"] == "merge-failed"
+    assert snapshot["reasons"] == ["merge-command-failed:409"]
 
 
 def test_missing_declared_check_escalates_once_per_head(family, ctx):  # noqa: F811
@@ -921,3 +943,26 @@ def test_unavailable_declaration_read_disarms_native_automerge(
 
     assert pull.get("autoMergeRequest") is None
     assert [write["what"] for write in fake.writes] == ["disable_auto_merge"]
+
+
+def test_disarm_unavailable_propagates(family, ctx, monkeypatch):  # noqa: F811
+    world = _ready(family, ctx)
+    fake = world.api.fake
+    pull = fake.pulls[(REPO, PR)]
+    pull["autoMergeRequest"] = {"enabledAt": "before"}
+    ctx.config = {
+        "automerge": {"target": [{"base": "main", "arm_github_automerge": True}]}
+    }
+    fake.files[(REPO, "main", gatedecl.PATH)] = DECLARATION
+    calls = []
+
+    def unavailable(*args):
+        calls.append(args)
+        raise GitHubUnavailable(503, "disablePullRequestAutoMerge")
+
+    monkeypatch.setattr(pulls, "disable_auto_merge", unavailable)
+
+    with pytest.raises(GitHubUnavailable):
+        _consider(ctx)
+    assert calls == [(ctx.svc.github, ctx.token, pull["node_id"])]
+    assert fake.writes == []

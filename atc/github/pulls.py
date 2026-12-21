@@ -50,6 +50,22 @@ query PullDetail($owner: String!, $name: String!, $number: Int!) {
 }
 """.strip()
 
+_AUTO_MERGE = """
+mutation Arm($id: ID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
+    pullRequest { number }
+  }
+}
+""".strip()
+
+_DISABLE_AUTO_MERGE = """
+mutation Disarm($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
+    pullRequest { number }
+  }
+}
+""".strip()
+
 
 def detail_graph(
     client: GitHubClient, token: str, repo: str, number: int
@@ -60,6 +76,43 @@ def detail_graph(
         {"owner": owner, "name": name, "number": int(number)},
         bearer=token,
         what="pullRequest detail",
+    )
+
+
+def enable_auto_merge(client: GitHubClient, token: str, node_id: str) -> dict[str, Any]:
+    return client.graphql(
+        _AUTO_MERGE,
+        {"id": node_id},
+        bearer=token,
+        what="enablePullRequestAutoMerge",
+    )
+
+
+def disable_auto_merge(
+    client: GitHubClient, token: str, node_id: str
+) -> dict[str, Any]:
+    return client.graphql(
+        _DISABLE_AUTO_MERGE,
+        {"id": node_id},
+        bearer=token,
+        what="disablePullRequestAutoMerge",
+    )
+
+
+def merge_squash(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    sha: str,
+) -> Any:
+    return client.request(
+        "PUT",
+        f"/repos/{repo}/pulls/{int(number)}/merge",
+        what="PUT /repos/{repo}/pulls/{number}/merge",
+        bearer=token,
+        json={"merge_method": "squash", "sha": sha},
+        ok=(200,),
     )
 
 

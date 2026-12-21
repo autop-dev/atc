@@ -28,7 +28,6 @@ class RawCall:
 
 
 ALLOWANCE = {
-    "flows/targetmerge.py": Allowance(7),
     "flows/epic_release.py": Allowance(6),
     "flows/boardsnap.py": Allowance(5),
     "flows/epic_routing.py": Allowance(4),
