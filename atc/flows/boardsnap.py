@@ -181,20 +181,10 @@ def ref_details(
     valid = sorted(r for r in refs if rules.valid_ref(r))
     for start in range(0, len(valid), DETAILS_CHUNK):
         chunk = valid[start : start + DETAILS_CHUNK]
-        parts = []
-        for i, ref in enumerate(chunk):
-            owner_repo, num = ref.split("#")
-            owner, name = owner_repo.split("/")
-            parts.append(
-                f'b{i}: repository(owner: "{owner}", name: "{name}") '
-                f"{{ issueOrPullRequest(number: {int(num)}) "
-                "{ ... on Issue { state labels(first: 50) { nodes { name } } } "
-                "... on PullRequest { state } } }"
-            )
         try:
             # Per alias: one deleted or unreadable blocker leaves
             # only its own ref unknown, not every ref in its chunk.
-            data, failed = boardreads.blocker_states(client, token, parts)
+            data, failed = boardreads.blocker_states(client, token, chunk)
         except GitHubError:
             continue  # unknown stays open
         for i, ref in enumerate(chunk):

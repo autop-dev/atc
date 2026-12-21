@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 
+import pytest
+
 from atc.github import boardreads, issues
 
 
@@ -45,17 +47,25 @@ def test_blocker_states_returns_data_and_failed():
     client = Mock()
     answer = ({"b0": {"issueOrPullRequest": None}}, {"b0"})
     client.graphql_aliases.return_value = answer
-    parts = [
-        'b0: repository(owner: "acme", name: "app") '
-        "{ issueOrPullRequest(number: 12) { ... on Issue { state } } }"
-    ]
 
-    assert boardreads.blocker_states(client, "token", parts) is answer
+    assert boardreads.blocker_states(client, "token", ["acme/app#12"]) is answer
     client.graphql_aliases.assert_called_once_with(
-        "query RefStates {\n" + parts[0] + "\n}",
+        'query RefStates {\nb0: repository(owner: "acme", name: "app") '
+        "{ issueOrPullRequest(number: 12) "
+        "{ ... on Issue { state labels(first: 50) { nodes { name } } } "
+        "... on PullRequest { state } } }\n}",
         bearer="token",
         what="blocker states",
     )
+
+
+def test_blocker_states_rejects_malformed_ref():
+    client = Mock()
+
+    with pytest.raises(boardreads.SnapshotError, match="malformed ref"):
+        boardreads.blocker_states(client, "token", ['acme/app") { evil }#12'])
+
+    client.graphql_aliases.assert_not_called()
 
 
 def test_blocked_by_items_lists_dependencies():

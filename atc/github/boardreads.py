@@ -78,8 +78,20 @@ def open_pulls_page(
 
 
 def blocker_states(
-    client: GitHubClient, token: str, parts: list[str]
+    client: GitHubClient, token: str, refs: list[str]
 ) -> tuple[dict[str, Any], set[str]]:
+    parts = []
+    for i, ref in enumerate(refs):
+        if not _REF_RE.match(ref or ""):
+            raise SnapshotError(f"malformed ref {ref!r}")
+        owner_repo, num = ref.split("#")
+        owner, name = owner_repo.split("/")
+        parts.append(
+            f'b{i}: repository(owner: "{owner}", name: "{name}") '
+            f"{{ issueOrPullRequest(number: {int(num)}) "
+            "{ ... on Issue { state labels(first: 50) { nodes { name } } } "
+            "... on PullRequest { state } } }"
+        )
     return client.graphql_aliases(
         "query RefStates {\n" + "\n".join(parts) + "\n}",
         bearer=token,
