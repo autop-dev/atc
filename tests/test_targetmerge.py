@@ -3,7 +3,8 @@
 import pytest
 
 from atc.flows import ci_rerun, declared_gates, gatedecl, targetmerge
-from atc.github.client import GitHubUnavailable
+from atc.github import issues, pulls
+from atc.github.client import GitHubError, GitHubUnavailable
 from atc.store import counters
 from tests.conftest import requires_db
 from tests.test_epic_routing import BRANCH, family, merge_context  # noqa: F401
@@ -24,6 +25,40 @@ run = "pytest tests/functions"
 where = "ci"
 ci_check = "Functions tests"
 """
+
+
+@pytest.mark.parametrize("answer", [GitHubError(503, "detail"), {}])
+def test_detail_none_on_failed_or_malformed_answer(monkeypatch, answer):
+    def detail_graph(*_args):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(pulls, "detail_graph", detail_graph)
+    assert targetmerge.detail(object(), "token", REPO, PR) is None
+
+
+def test_detail_marks_failed_timeline(monkeypatch):
+    monkeypatch.setattr(
+        pulls,
+        "detail_graph",
+        lambda *_args: {
+            "repository": {
+                "defaultBranchRef": {"name": "main"},
+                "pullRequest": {},
+            }
+        },
+    )
+    monkeypatch.setattr(pulls, "changed_files", lambda *_args: [])
+
+    def failed_timeline(*_args):
+        raise GitHubError(503, "timeline")
+
+    monkeypatch.setattr(issues, "timeline", failed_timeline)
+    detail = targetmerge.detail(object(), "token", REPO, PR)
+    assert detail["requestedReviewers"] == []
+    assert detail["unsupportedHistoricalReviewRequest"] is True
+    assert detail["needsHumanRemovedBy"] == ""
 
 
 def _ready(family_fixture, context):

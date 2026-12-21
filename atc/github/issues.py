@@ -48,6 +48,16 @@ def issue(client: GitHubClient, token: str, repo: str, number: int) -> dict[str,
     ).json()
 
 
+def timeline(
+    client: GitHubClient, token: str, repo: str, number: int
+) -> list[dict[str, Any]]:
+    return client.paginate_list(
+        f"/repos/{repo}/issues/{int(number)}/timeline",
+        bearer=token,
+        what="GET /repos/{repo}/issues/{number}/timeline",
+    )
+
+
 def label_names(payload: dict[str, Any]) -> set[str]:
     return {
         str(label.get("name"))

@@ -37,31 +37,6 @@ from atc.github import issues, pulls, reads
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.store import actions as outbox
 
-_DETAIL = """
-query PullDetail($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
-    pullRequest(number: $number) {
-      id number title state baseRefName headRefName headRefOid isDraft
-      mergeable mergeStateStatus body
-      autoMergeRequest { enabledAt }
-      labels(first: 100) { nodes { name } }
-      reviews(last: 100) { nodes { state author { login } commit { oid } } }
-      reviewRequests(first: 100) {
-        nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
-      }
-      commits(last: 1) { nodes { commit { statusCheckRollup {
-        contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { databaseId name status conclusion detailsUrl }
-          ... on StatusContext { context state }
-        } }
-      } } } }
-    }
-  }
-}
-""".strip()
-
 _AUTO_MERGE = """
 mutation Arm($id: ID!) {
   enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
@@ -82,14 +57,8 @@ mutation Disarm($id: ID!) {
 def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
     """The PR in the core's `gh pr view --json` shape, plus the review-request
     history and the last needs-human remover from the timeline."""
-    owner, _, name = repo.partition("/")
     try:
-        data = client.graphql(
-            _DETAIL,
-            {"owner": owner, "name": name, "number": int(number)},
-            bearer=token,
-            what="pullRequest detail",
-        )
+        data = pulls.detail_graph(client, token, repo, number)
         repository = data["repository"]
         pr = repository["pullRequest"]
     except (GitHubError, KeyError, TypeError):
@@ -124,11 +93,7 @@ def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
     )
     out["filesKnown"] = files is not None
     try:
-        events = client.paginate_list(
-            f"/repos/{repo}/issues/{int(number)}/timeline",
-            bearer=token,
-            what="GET /repos/{repo}/issues/{number}/timeline",
-        )
+        events = issues.timeline(client, token, repo, number)
         failed = False
     except GitHubError:
         events, failed = [], True

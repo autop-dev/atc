@@ -25,6 +25,43 @@ FILES_LIMIT = 3_000
 # `compare` lists at most 300 files; the exact ceiling may be truncated.
 COMPARE_FILES_LIMIT = 300
 
+_DETAIL = """
+query PullDetail($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      id number title state baseRefName headRefName headRefOid isDraft
+      mergeable mergeStateStatus body
+      autoMergeRequest { enabledAt }
+      labels(first: 100) { nodes { name } }
+      reviews(last: 100) { nodes { state author { login } commit { oid } } }
+      reviewRequests(first: 100) {
+        nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
+      }
+      commits(last: 1) { nodes { commit { statusCheckRollup {
+        contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { databaseId name status conclusion detailsUrl }
+          ... on StatusContext { context state }
+        } }
+      } } } }
+    }
+  }
+}
+""".strip()
+
+
+def detail_graph(
+    client: GitHubClient, token: str, repo: str, number: int
+) -> dict[str, Any]:
+    owner, _, name = repo.partition("/")
+    return client.graphql(
+        _DETAIL,
+        {"owner": owner, "name": name, "number": int(number)},
+        bearer=token,
+        what="pullRequest detail",
+    )
+
 
 def _response_json(response: Any, what: str) -> Any:
     try:
