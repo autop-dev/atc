@@ -16,7 +16,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from atc.github import contents, issues
+from atc.github import contents, issues, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import redact_text
 from atc.store import actions as outbox
@@ -803,16 +803,14 @@ def commit_report(ctx: Any, a: outbox.Action) -> dict[str, Any]:
         raise _Skip("Autop Coder is not installed on the organisation")
     if covering is None:  # a selection that leaves the control repository out
         raise _Skip("Autop Coder is not installed on the control repository")
-    token = (
-        ctx.svc.apps["coder"]
-        .installation_token(
-            covering,
-            repository_ids=[a.repo_id],
-            permissions={"contents": "write"},
-            fresh=True,
-        )
-        .token
-    )
+    token = repo_auth.installation_token(
+        ctx.svc,
+        "coder",
+        covering,
+        repository_ids=[a.repo_id],
+        permissions={"contents": "write"},
+        fresh=True,
+    ).token
     # The cached `github_repos` row lags a repository made public or given
     # another default branch (no event updates either): GitHub's own answer
     # decides before anything is written, and names the branch written to.

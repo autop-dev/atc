@@ -11,7 +11,7 @@ from typing import Any, NoReturn
 from psycopg.types.json import Jsonb
 
 from atc.flows import setup_facts
-from atc.github import contents, issues, pulls, queries, refs, trees
+from atc.github import contents, issues, pulls, queries, refs, repo_auth, trees
 from atc.github.client import GitHubError
 from atc.store import actions as outbox
 from atc.store import intake
@@ -215,16 +215,14 @@ def write_pr(ctx: Any, action: outbox.Action) -> dict[str, Any]:
         _fail(ctx, action, f"Autop Coder is not installed on {ctx.repo}")
 
     try:
-        token = (
-            ctx.svc.apps["coder"]
-            .installation_token(
-                covering,
-                repository_ids=[rid],
-                permissions={"contents": "write", "pull_requests": "write"},
-                fresh=True,
-            )
-            .token
-        )
+        token = repo_auth.installation_token(
+            ctx.svc,
+            "coder",
+            covering,
+            repository_ids=[rid],
+            permissions={"contents": "write", "pull_requests": "write"},
+            fresh=True,
+        ).token
         _private, default = contents.live_repo(ctx.svc.github, token, ctx.repo)
         base_sha = refs.branch_sha(ctx.svc.github, token, ctx.repo, default)
         if base_sha is None:

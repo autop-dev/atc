@@ -41,6 +41,7 @@ from atc.flows import (
     prepare,
     reap,
 )
+from atc.github import repo_auth
 from atc.github.apps import AppNotConfigured
 from atc.projectconfig import identity as commit_identity
 from atc.protocol import (
@@ -871,7 +872,9 @@ def publishing_token(
         if body.read_repo is not None or scope.kind in READ_ONLY_KINDS
         else None
     )
-    token = svc.apps["coder"].installation_token(
+    token = repo_auth.installation_token(
+        svc,
+        "coder",
         scope.installation_id,
         repository_ids=[scope.repo_id],
         # Review computation only reads the PR (D36): its token cannot push,

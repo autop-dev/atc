@@ -46,7 +46,7 @@ from atc.flows import (
 from atc.flows import mergepolicy as mp
 from atc.flows import review_context as rc
 from atc.flows.review import bots
-from atc.github import issues, pulls
+from atc.github import issues, pulls, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import redact_text
 from atc.services import Services
@@ -368,20 +368,17 @@ class _Poster:
     # tokens are minted per use: a review can run for many minutes and an
     # installation token lives for sixty.
     def _atc(self) -> str:
-        return (
-            self.svc.apps["atc"]
-            .installation_token(self.scope.atc_installation_id)
-            .token
-        )
+        return repo_auth.installation_token(
+            self.svc, "atc", self.scope.atc_installation_id
+        ).token
 
     def _reviewer(self) -> str:
-        return (
-            self.svc.apps["reviewer"]
-            .installation_token(
-                self.scope.reviewer_installation_id, repository_ids=[self.job.repo_id]
-            )
-            .token
-        )
+        return repo_auth.installation_token(
+            self.svc,
+            "reviewer",
+            self.scope.reviewer_installation_id,
+            repository_ids=[self.job.repo_id],
+        ).token
 
     def find_marked(self) -> list[Mapping[str, Any]]:
         """Reviews/comments by the Reviewer App carrying this job's marker."""

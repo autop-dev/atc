@@ -40,7 +40,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from atc.db import Rejected
-from atc.github import pulls
+from atc.github import pulls, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import redact_text
 from atc.store import actions as outbox
@@ -436,7 +436,7 @@ def verify_report(
     if installation is None or installation.status != "active":
         return detail
     try:
-        token = svc.apps["atc"].installation_token(installation.installation_id)
+        token = repo_auth.installation_token(svc, "atc", installation.installation_id)
         pull = gh_pulls.pull(svc.github, token.token, repo["full_name"], pr)
     except (GitHubError, Rejected) as exc:
         raise GitHubUnavailable(getattr(exc, "status", 0), "the PR head") from exc
