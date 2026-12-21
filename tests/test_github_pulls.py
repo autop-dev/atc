@@ -34,6 +34,22 @@ query PullDetail($owner: String!, $name: String!, $number: Int!) {
 }
 """.strip()
 
+AUTO_MERGE = """
+mutation Arm($id: ID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
+    pullRequest { number }
+  }
+}
+""".strip()
+
+DISABLE_AUTO_MERGE = """
+mutation Disarm($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
+    pullRequest { number }
+  }
+}
+""".strip()
+
 
 @pytest.fixture
 def github():
@@ -68,6 +84,51 @@ def test_detail_graph_issues_pull_detail_query(github, monkeypatch):
         {"owner": "acme", "name": "app", "number": 12},
         bearer=token,
         what="pullRequest detail",
+    )
+
+
+def test_enable_auto_merge_request():
+    client = Mock()
+    answer = {"enablePullRequestAutoMerge": {"pullRequest": {"number": 12}}}
+    client.graphql.return_value = answer
+
+    assert pulls.enable_auto_merge(client, "token", "PR_node") is answer
+    client.graphql.assert_called_once_with(
+        AUTO_MERGE,
+        {"id": "PR_node"},
+        bearer="token",
+        what="enablePullRequestAutoMerge",
+    )
+
+
+def test_disable_auto_merge_request():
+    client = Mock()
+    answer = {"disablePullRequestAutoMerge": {"pullRequest": {"number": 12}}}
+    client.graphql.return_value = answer
+
+    assert pulls.disable_auto_merge(client, "token", "PR_node") is answer
+    client.graphql.assert_called_once_with(
+        DISABLE_AUTO_MERGE,
+        {"id": "PR_node"},
+        bearer="token",
+        what="disablePullRequestAutoMerge",
+    )
+
+
+def test_merge_squash_request_carries_head_sha():
+    client = Mock()
+    response = Mock()
+    client.request.return_value = response
+    head = "a" * 40
+
+    assert pulls.merge_squash(client, "token", REPO, 12, head) is response
+    client.request.assert_called_once_with(
+        "PUT",
+        "/repos/acme/app/pulls/12/merge",
+        what="PUT /repos/{repo}/pulls/{number}/merge",
+        bearer="token",
+        json={"merge_method": "squash", "sha": head},
+        ok=(200,),
     )
 
 
