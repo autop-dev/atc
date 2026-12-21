@@ -33,7 +33,7 @@ from atc import projectconfig
 from atc.flows import ci_rerun, declared_gates, epic_routing, gatedecl, review_rounds
 from atc.flows import mergepolicy as mp
 from atc.flows.intake import planned
-from atc.github import issues, pulls, reads
+from atc.github import issues, pulls, reads, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.store import actions as outbox
 
@@ -458,16 +458,14 @@ def _coder_token(ctx, repo_id: int) -> str:
         covering = installs.covering_installation(conn, "coder", repo_id)
     if covering is None:
         raise _NoCoder("coder-not-installed")
-    return (
-        ctx.svc.apps["coder"]
-        .installation_token(
-            covering,
-            repository_ids=[repo_id],
-            permissions={"contents": "write", "pull_requests": "write"},
-            fresh=True,
-        )
-        .token
-    )
+    return repo_auth.installation_token(
+        ctx.svc,
+        "coder",
+        covering,
+        repository_ids=[repo_id],
+        permissions={"contents": "write", "pull_requests": "write"},
+        fresh=True,
+    ).token
 
 
 def _obligatory_review_wait(reviewers: list[str], pr: dict) -> list[str]:

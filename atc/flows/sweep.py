@@ -67,7 +67,7 @@ from atc.flows import (
     timeout_handoff,
 )
 from atc.flows import boardrules as rules
-from atc.github import board, issues, pulls, reads
+from atc.github import board, issues, pulls, reads, repo_auth
 from atc.github.client import GitHubError
 from atc.services import Services
 from atc.store import actions as outbox
@@ -115,7 +115,7 @@ class Sweep:
 
     @property
     def token(self) -> str:
-        return self.svc.apps["atc"].installation_token(self.installation_id).token
+        return repo_auth.installation_token(self.svc, "atc", self.installation_id).token
 
     # ── inputs from the store ────────────────────────────────────────────────
 

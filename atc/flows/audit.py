@@ -33,7 +33,7 @@ from atc import projectconfig, protocol, routing
 from atc.db import Rejected
 from atc.flows import audit_actions
 from atc.flows.implement import CONVENTIONS
-from atc.github import queries
+from atc.github import queries, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import MARK, redact_text
 from atc.services import Services
@@ -174,9 +174,12 @@ def profile_text(
         str(control["full_name"]),
         f"profile/{name}.md",
         str(control["default_branch"]),
-        token=svc.apps["atc"]
-        .installation_token(installation_id, repository_ids=[int(control["id"])])
-        .token,
+        token=repo_auth.installation_token(
+            svc,
+            "atc",
+            installation_id,
+            repository_ids=[int(control["id"])],
+        ).token,
     )
     if text is None:
         return None

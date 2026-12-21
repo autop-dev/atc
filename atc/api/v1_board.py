@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from atc.api.deps import Scope, authenticated, workspace_scope
 from atc.api.v1 import _owner_installation
 from atc.db import Rejected
-from atc.github import boardadmin
+from atc.github import boardadmin, repo_auth
 from atc.github.board import BoardError
 from atc.github.client import GitHubError
 from atc.store.records import Project
@@ -67,7 +67,7 @@ def create_board(
 ) -> dict[str, Any]:
     svc = scope.ctx.svc
     org, installation = _owner_installation(scope, org_id)
-    token = svc.apps["atc"].installation_token(installation.installation_id).token
+    token = repo_auth.installation_token(svc, "atc", installation.installation_id).token
     try:
         owner_id = boardadmin.org_node_id(svc.github, token, org.login)
         board = boardadmin.create_board(svc.github, token, owner_id, body.title)
@@ -115,7 +115,7 @@ def _project_board(
         installation = scope.store.org(project.account_id).installations["atc"]
     if installation is None or installation.status != "active":
         raise Rejected("install the Autop ATC App on this organisation first")
-    token = svc.apps["atc"].installation_token(installation.installation_id).token
+    token = repo_auth.installation_token(svc, "atc", installation.installation_id).token
     number, org = project.board_number, project.org_login
     try:
         f = boardadmin.fields(svc.github, token, org, number)

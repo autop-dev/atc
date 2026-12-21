@@ -138,7 +138,7 @@ from atc.flows import (
     pr_linkage,
     review_context,
 )
-from atc.github import board, issues, pulls
+from atc.github import board, issues, pulls, repo_auth
 from atc.github.board import BoardError
 from atc.github.client import GitHubError, GitHubRefused, GitHubUnavailable
 from atc.services import Services
@@ -315,26 +315,24 @@ class _Context:
                 if row is None:
                     raise GitHubRefused("repository outside the action's organisation")
                 repository_ids.add(int(row["id"]))
-        return (
-            self.svc.apps["atc"]
-            .installation_token(
-                self.installation.installation_id, repository_ids=sorted(repository_ids)
-            )
-            .token
-        )
+        return repo_auth.installation_token(
+            self.svc,
+            "atc",
+            self.installation.installation_id,
+            repository_ids=sorted(repository_ids),
+        ).token
 
     @property
     def token(self) -> str:
         repository_ids = (
             [self.action.repo_id] if self.action.repo_id is not None else None
         )
-        return (
-            self.svc.apps["atc"]
-            .installation_token(
-                self.installation.installation_id, repository_ids=repository_ids
-            )
-            .token
-        )
+        return repo_auth.installation_token(
+            self.svc,
+            "atc",
+            self.installation.installation_id,
+            repository_ids=repository_ids,
+        ).token
 
 
 # ── handlers ─────────────────────────────────────────────────────────────────
@@ -1207,11 +1205,9 @@ def _policy_hold_review(ctx: _Context, a: store.Action) -> dict[str, Any]:
         installation = intake.covering_installation(conn, "reviewer", a.repo_id)
     if installation is None:
         raise _Skip("Autop Reviewer is not installed on this repository")
-    reviewer = (
-        ctx.svc.apps["reviewer"]
-        .installation_token(installation, repository_ids=[a.repo_id])
-        .token
-    )
+    reviewer = repo_auth.installation_token(
+        ctx.svc, "reviewer", installation, repository_ids=[a.repo_id]
+    ).token
     found = None
     if a.reconcile:
         who = f"{ctx.svc.apps['reviewer'].slug}[bot]".lower()

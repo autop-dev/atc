@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 
 from atc.db import Rejected
+from atc.github import repo_auth
 from atc.github.client import GitHubError
 from atc.store import intake
 from atc.store.leases import OUTCOMES, LeaseStore
@@ -184,7 +185,7 @@ def verify_report(
     try:
         scope = leases.publishing_scope(job_id, attempt_id, epoch, runner_id)
         token = (
-            svc.apps["atc"].installation_token(installation.installation_id).token
+            repo_auth.installation_token(svc, "atc", installation.installation_id).token
             if installation and installation.status == "active"
             else None
         )

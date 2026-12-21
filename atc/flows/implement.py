@@ -102,9 +102,9 @@ def resolve_spec(
     if m is None:
         return None, ""
     token = (
-        svc.apps["atc"]
-        .installation_token(installation_id, repository_ids=[control_repo_id])
-        .token
+        repo_auth.installation_token(
+            svc, "atc", installation_id, repository_ids=[control_repo_id]
+        ).token
         if control_repo_id is not None
         else repo_auth.token_for_repo(svc, installation_id, control_repo)
     )
@@ -449,11 +449,9 @@ def build_job(
                 )
     control = _repo_name(svc, project.control_repo_id)
     try:
-        token = (
-            svc.apps["atc"]
-            .installation_token(installation_id, repository_ids=[repo_id])
-            .token
-        )
+        token = repo_auth.installation_token(
+            svc, "atc", installation_id, repository_ids=[repo_id]
+        ).token
     except GitHubError:
         if recover is not None:
             raise

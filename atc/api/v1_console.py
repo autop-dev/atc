@@ -42,7 +42,7 @@ from atc.api.deps import (
 from atc.api.v1_runners import _job
 from atc.db import NotFound, Rejected
 from atc.flows import followups
-from atc.github import boardview
+from atc.github import boardview, repo_auth
 from atc.github.client import GitHubError
 from atc.store.jobs import _TERMINAL_STATES
 from atc.store.leases import LeaseStore
@@ -333,7 +333,7 @@ def project_board(
     if installation is None:
         raise Rejected("install the Autop ATC App on this organisation first")
     svc = scope.ctx.svc
-    token = svc.apps["atc"].installation_token(installation.installation_id).token
+    token = repo_auth.installation_token(svc, "atc", installation.installation_id).token
     try:
         view = boardview.read(
             svc.github,
