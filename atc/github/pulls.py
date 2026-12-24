@@ -123,12 +123,44 @@ def _response_json(response: Any, what: str) -> Any:
         raise GitHubError(502, f"{what} (malformed response)") from None
 
 
-def pull(client: GitHubClient, token: str, repo: str, number: int) -> dict[str, Any]:
+def pull(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    *,
+    what: str = "GET /repos/{repo}/pulls/{number}",
+) -> dict[str, Any]:
     return client.request(
         "GET",
         f"/repos/{repo}/pulls/{int(number)}",
-        what="GET /repos/{repo}/pulls/{number}",
+        what=what,
         bearer=token,
+    ).json()
+
+
+def pulls_page(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    params: dict[str, Any],
+) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/pulls",
+        what="GET /repos/{repo}/pulls",
+        bearer=token,
+        params=params,
+    ).json()
+
+
+def check_runs(client: GitHubClient, token: str, repo: str, sha: str) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/commits/{sha}/check-runs",
+        what="GET /repos/{repo}/commits/{sha}/check-runs",
+        bearer=token,
+        params={"per_page": 100},
     ).json()
 
 
@@ -622,6 +654,22 @@ def workflow_run(
         bearer=token,
     ).json()
     return run if isinstance(run, dict) else {}
+
+
+def workflow_runs_of(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    workflow_id: int,
+    params: dict[str, Any],
+) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/actions/workflows/{int(workflow_id)}/runs",
+        what="GET /repos/{repo}/actions/workflows/{id}/runs",
+        bearer=token,
+        params=params,
+    ).json()
 
 
 def rerun_failed_jobs(client: GitHubClient, token: str, repo: str, run_id: int) -> None:

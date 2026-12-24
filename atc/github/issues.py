@@ -64,6 +64,16 @@ def timeline(
     )
 
 
+def list_path(
+    client: GitHubClient, token: str, repo: str, query: str, what: str
+) -> list[dict[str, Any]]:
+    return client.paginate_list(
+        f"/repos/{repo}/issues?{query}",
+        bearer=token,
+        what=what,
+    )
+
+
 def label_names(payload: dict[str, Any]) -> set[str]:
     return {
         str(label.get("name"))

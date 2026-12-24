@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from atc.github import issues, pulls
+from atc.github import issues, pulls, reads, refs
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient
 from tests import harness
@@ -142,4 +142,97 @@ def test_timeline_lists_issue_timeline(github, monkeypatch):
         "/repos/acme/app/issues/12/timeline",
         bearer=token,
         what="GET /repos/{repo}/issues/{number}/timeline",
+    )
+
+
+def test_repository_request():
+    client = Mock()
+    client.request.return_value.json.return_value = {"default_branch": "main"}
+
+    assert reads.repository(client, "token", REPO, what="repository") == {
+        "default_branch": "main"
+    }
+    client.request.assert_called_once_with(
+        "GET", "/repos/acme/app", bearer="token", what="repository"
+    )
+
+
+def test_branch_request():
+    client = Mock()
+    client.request.return_value.json.return_value = {"name": "epic/x"}
+
+    assert refs.branch(client, "token", REPO, "epic/x") == {"name": "epic/x"}
+    client.request.assert_called_once_with(
+        "GET",
+        "/repos/acme/app/branches/epic/x",
+        bearer="token",
+        what="GET /repos/{repo}/branches/{branch}",
+    )
+
+
+def test_pulls_page_request():
+    client = Mock()
+    client.request.return_value.json.return_value = []
+    params = {"state": "closed", "head": "acme:epic/x"}
+
+    assert pulls.pulls_page(client, "token", REPO, params) == []
+    client.request.assert_called_once_with(
+        "GET",
+        "/repos/acme/app/pulls",
+        what="GET /repos/{repo}/pulls",
+        bearer="token",
+        params=params,
+    )
+
+
+def test_check_runs_request():
+    client = Mock()
+    client.request.return_value.json.return_value = {"check_runs": []}
+    sha = "a" * 40
+
+    assert pulls.check_runs(client, "token", REPO, sha) == {"check_runs": []}
+    client.request.assert_called_once_with(
+        "GET",
+        f"/repos/acme/app/commits/{sha}/check-runs",
+        what="GET /repos/{repo}/commits/{sha}/check-runs",
+        bearer="token",
+        params={"per_page": 100},
+    )
+
+
+def test_workflow_runs_of_request():
+    client = Mock()
+    client.request.return_value.json.return_value = {"workflow_runs": []}
+    params = {"branch": "main", "event": "push", "per_page": 1}
+
+    assert pulls.workflow_runs_of(client, "token", REPO, 456, params) == {
+        "workflow_runs": []
+    }
+    client.request.assert_called_once_with(
+        "GET",
+        "/repos/acme/app/actions/workflows/456/runs",
+        what="GET /repos/{repo}/actions/workflows/{id}/runs",
+        bearer="token",
+        params=params,
+    )
+
+
+def test_list_path_keeps_query_in_path():
+    client = Mock()
+    client.paginate_list.return_value = []
+
+    assert (
+        issues.list_path(
+            client,
+            "token",
+            REPO,
+            "state=open&labels=autop",
+            "GET /repos/{repo}/issues?labels=autop",
+        )
+        == []
+    )
+    client.paginate_list.assert_called_once_with(
+        "/repos/acme/app/issues?state=open&labels=autop",
+        bearer="token",
+        what="GET /repos/{repo}/issues?labels=autop",
     )

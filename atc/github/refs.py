@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import urllib.parse
 from collections.abc import Callable
+from typing import Any
 
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
 
@@ -29,6 +30,24 @@ UPDATE_REFS_PREVIEW = "application/vnd.github.update-refs-preview+json"
 
 def _ref(ref: str) -> str:
     return urllib.parse.quote(ref, safe="/")
+
+
+def branch(client: GitHubClient, token: str, repo: str, branch: str) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/branches/{branch}",
+        bearer=token,
+        what="GET /repos/{repo}/branches/{branch}",
+    ).json()
+
+
+def branch_status(client: GitHubClient, token: str, repo: str, branch: str) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/branches/{branch}",
+        bearer=token,
+        what="GET /repos/{repo}/branches/{branch}",
+    )
 
 
 def branch_sha(client: GitHubClient, token: str, repo: str, branch: str) -> str | None:
