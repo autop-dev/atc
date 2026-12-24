@@ -163,11 +163,12 @@ def _settle(
 def _find(ctx, marker: str) -> dict[str, Any] | None:
     # Creator and existence never change: a create closed or relabelled
     # before its number was saved is still found.
-    for item in ctx.svc.github.paginate_list(
-        f"/repos/{ctx.repo}/issues",
-        params={"state": "all", "creator": ctx.bot},
-        bearer=ctx.token,
-        what="GET /repos/{repo}/issues?creator={bot}",
+    for item in issues.list_params(
+        ctx.svc.github,
+        ctx.token,
+        ctx.repo,
+        {"state": "all", "creator": ctx.bot},
+        "GET /repos/{repo}/issues?creator={bot}",
     ):
         if "pull_request" in item:
             continue

@@ -562,11 +562,7 @@ def reconcile_decision(
     branch = str(packet.get("branch") or f"feat/issue-{number}")
     coder = str((packet.get("bots") or {}).get("coder") or "").lower()
     since = job["created_at"].isoformat()
-    for comment in svc.github.paginate_list(
-        f"/repos/{repo}/issues/{number}/comments",
-        bearer=token,
-        what="GET /repos/{repo}/issues/{number}/comments",
-    ):
+    for comment in pulls.issue_comments(svc.github, token, repo, number):
         login = str((comment.get("user") or {}).get("login") or "").lower()
         lines = str(comment.get("body") or "").splitlines()
         if (

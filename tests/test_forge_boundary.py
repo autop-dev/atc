@@ -28,16 +28,6 @@ class RawCall:
 
 
 ALLOWANCE = {
-    "actions.py": Allowance(2),
-    "authoring_actions.py": Allowance(1),
-    "autop_blocker_task.py": Allowance(1),
-    "epic_finding_task.py": Allowance(1),
-    "human_followup_task.py": Allowance(1),
-    "incident_task.py": Allowance(1),
-    "flows/audit_actions.py": Allowance(1),
-    "flows/issue_mention.py": Allowance(1),
-    "flows/reap.py": Allowance(1),
-    "flows/reconcile.py": Allowance(1),
     "auth/oauth.py": Allowance(4, PERMANENT),
     "webhook_recovery.py": Allowance(2, PERMANENT),
 }
@@ -170,6 +160,13 @@ def test_permanent_entries_carry_reason():
         "auth/oauth.py": Allowance(4, PERMANENT),
         "webhook_recovery.py": Allowance(2, PERMANENT),
     }
+
+
+def test_allowance_is_only_permanent_entries():
+    assert {
+        "auth/oauth.py": Allowance(4, PERMANENT),
+        "webhook_recovery.py": Allowance(2, PERMANENT),
+    } == ALLOWANCE
 
 
 def test_aliased_and_multiline_calls_are_counted():

@@ -132,11 +132,12 @@ def find(ctx, repo: str, identity: str) -> dict[str, Any] | None:
     mark = marker(identity)
     what = "GET /repos/{repo}/issues?state=all"
     found = []
-    for item in ctx.svc.github.paginate_list(
-        f"/repos/{repo}/issues",
-        bearer=ctx.token_for_repo(repo),
-        what=what,
-        params={"state": "all"},
+    for item in issues.list_params(
+        ctx.svc.github,
+        ctx.token_for_repo(repo),
+        repo,
+        {"state": "all"},
+        what,
     ):
         if isinstance(item, dict) and "pull_request" in item:
             continue

@@ -51,6 +51,7 @@ from psycopg.types.json import Jsonb
 from atc import protocol
 from atc.db import NotFound
 from atc.flows import authoring
+from atc.github import pulls
 from atc.github.client import GitHubError
 from atc.services import Services
 from atc.store.leases import LeaseStore
@@ -164,19 +165,18 @@ def branch_prs(gh: Any, token: str, repo: str) -> dict[str, dict[str, Any]]:
     recently updated merged or closed one. Raises `GitHubError`."""
     out: dict[str, dict[str, Any]] = {}
     for page in range(1, PR_PAGES + 1):
-        body = gh.request(
-            "GET",
-            f"/repos/{repo}/pulls",
-            what="GET /repos/{repo}/pulls",
-            bearer=token,
-            params={
+        body = pulls.pulls_page(
+            gh,
+            token,
+            repo,
+            {
                 "state": "all",
                 "sort": "updated",
                 "direction": "desc",
                 "per_page": 100,
                 "page": page,
             },
-        ).json()
+        )
         if not isinstance(body, list):
             raise GitHubError(200, "GET /repos/{repo}/pulls (not a list)")
         for pull in body:

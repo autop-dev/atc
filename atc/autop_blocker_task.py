@@ -66,10 +66,12 @@ def file(ctx: Any, action: store.Action) -> dict[str, Any]:
     key = f"autop-blocker:{ctx.repo.casefold()}:{fingerprint}"
     with ctx.svc.database().transaction() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
-        listed = gh.paginate_list(
-            f"/repos/{ctx.repo}/issues?state=open",
-            bearer=auth,
-            what="GET /repos/{repo}/issues?state=open",
+        listed = issues.list_path(
+            gh,
+            auth,
+            ctx.repo,
+            "state=open",
+            "GET /repos/{repo}/issues?state=open",
         )
         found = next(
             (
