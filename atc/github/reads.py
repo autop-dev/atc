@@ -26,6 +26,17 @@ class HiddenParent(GitHubError):
         super().__init__(404, "an issue parent that cannot be read")
 
 
+def repository(
+    client: GitHubClient, token: str, repo: str, *, what: str
+) -> dict[str, Any]:
+    return client.request(
+        "GET",
+        f"/repos/{repo}",
+        bearer=token,
+        what=what,
+    ).json()
+
+
 def parent_reference(payload: Any) -> str | None:
     if not isinstance(payload, dict):
         raise GitHubError(200, "an unreadable issue payload")

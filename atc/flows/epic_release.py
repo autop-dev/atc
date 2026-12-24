@@ -48,6 +48,7 @@ from atc.flows import (
     release_order,
     release_set,
 )
+from atc.github import pulls, reads, refs
 from atc.github.client import GitHubError
 from atc.store import actions as outbox
 from atc.store import counters
@@ -325,12 +326,13 @@ def _direct_state(sweep: Any, card: dict, repo: str, repo_id: int) -> dict:
         }
     if found := by_state.get("MERGED"):
         number = int(found["number"])
-        pull = sweep.svc.github.request(
-            "GET",
-            f"/repos/{repo}/pulls/{number}",
+        pull = pulls.pull(
+            sweep.svc.github,
+            sweep.token,
+            repo,
+            number,
             what=f"GET /repos/{repo}/pulls/{number}",
-            bearer=sweep.token,
-        ).json()
+        )
         sha = str(pull.get("merge_commit_sha") or "")
         return direct | {
             "state": MERGED,
@@ -352,12 +354,9 @@ def _default_branch(sweep: Any, repo: str, repo_id: int) -> str | None:
     branch = row and row["default_branch"]
     if branch:
         return str(branch)
-    found = sweep.svc.github.request(
-        "GET",
-        f"/repos/{repo}",
-        what=f"GET /repos/{repo}",
-        bearer=sweep.token,
-    ).json()
+    found = reads.repository(
+        sweep.svc.github, sweep.token, repo, what=f"GET /repos/{repo}"
+    )
     branch = found.get("default_branch") if isinstance(found, dict) else None
     return branch if isinstance(branch, str) and branch else None
 
@@ -369,13 +368,9 @@ def _state(sweep: Any, repo: str, branch: str) -> dict:
     owner = repo.split("/")[0]
     closed = [
         p
-        for p in gh.request(
-            "GET",
-            f"/repos/{repo}/pulls",
-            what="GET /repos/{repo}/pulls",
-            bearer=token,
-            params={"state": "closed", "head": f"{owner}:{branch}"},
-        ).json()
+        for p in pulls.pulls_page(
+            gh, token, repo, {"state": "closed", "head": f"{owner}:{branch}"}
+        )
         or []
         if not str((p.get("base") or {}).get("ref") or "").startswith("epic/")
     ]
@@ -384,12 +379,7 @@ def _state(sweep: Any, repo: str, branch: str) -> dict:
     present: bool | None = None
     if merged is not None:
         try:
-            current = gh.request(
-                "GET",
-                f"/repos/{repo}/branches/{branch}",
-                what="GET /repos/{repo}/branches/{branch}",
-                bearer=token,
-            ).json()
+            current = refs.branch(gh, token, repo, branch)
             present = True
         except GitHubError as exc:
             if exc.status != 404:
@@ -443,12 +433,7 @@ def _state(sweep: Any, repo: str, branch: str) -> dict:
             }
     if present is None:
         try:
-            gh.request(
-                "GET",
-                f"/repos/{repo}/branches/{branch}",
-                what="GET /repos/{repo}/branches/{branch}",
-                bearer=token,
-            )
+            refs.branch(gh, token, repo, branch)
             present = True
         except GitHubError as exc:
             if exc.status != 404:
@@ -464,13 +449,7 @@ def _deployed(sweep: Any, repo: str, sha: str) -> bool:
     deploys on main) all completed green. No checks at all: nothing deploys
     from that repository, so it is done. Unreadable or paged: not yet."""
     try:
-        body = sweep.svc.github.request(
-            "GET",
-            f"/repos/{repo}/commits/{sha}/check-runs",
-            what="GET /repos/{repo}/commits/{sha}/check-runs",
-            bearer=sweep.token,
-            params={"per_page": 100},
-        ).json()
+        body = pulls.check_runs(sweep.svc.github, sweep.token, repo, sha)
     except GitHubError:
         return False
     runs = body.get("check_runs") if isinstance(body, dict) else None
