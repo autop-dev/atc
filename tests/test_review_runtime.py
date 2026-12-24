@@ -24,6 +24,7 @@ from atc.api import runner_v1
 from atc.flows import review_context as rc
 from atc.flows import review_partial, review_runtime, rubric
 from atc.github import issues
+from atc.github.client import GitHubUnavailable
 from atc.store import review_health
 from tests.conftest import requires_db
 from tests.world import SHA, World, run
@@ -143,7 +144,18 @@ def _partial(api):
 
 
 @requires_db
-def test_a_turn_capped_review_attaches_its_partial_output_once(world, api):
+def test_a_turn_capped_review_attaches_its_partial_output_once(world, api, monkeypatch):
+    set_status = issues.set_status
+    failed = False
+
+    def unavailable_once(*args, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise GitHubUnavailable(503, "POST commit status")
+        return set_status(*args, **kwargs)
+
+    monkeypatch.setattr(issues, "set_status", unavailable_once)
     job = world.job("pr_review", pr=12)
     capped = run(False, subtype="error_max_turns", turns=9, exhausted=True)
     outcome = {
@@ -153,17 +165,32 @@ def test_a_turn_capped_review_attaches_its_partial_output_once(world, api):
         "reviewer_healthy": False,
     }
     assert world.report(job, outcome, "fail").json()["job_state"] == "failed"
-    # Report actions run after the response.  The partial comment has its own
-    # action group, so observing it does not prove the job's status group has
-    # also drained.
-    world.run_actions()
+    statuses = [a for a in world.actions(job["job_id"]) if a["kind"] == "status"]
+    assert [(a["payload"]["state"], a["state"], a["attempts"]) for a in statuses] == [
+        ("pending", "pending", 1),
+        ("failure", "pending", 0),
+    ]
+    assert "GitHub returned 503" in statuses[0]["last_error"]
+    assert statuses[1]["last_error"] is None
     (comment,) = _partial(api)
     assert comment["user"]["login"] == "autop-atc[bot]"
     assert "Partial automated review output" in comment["body"]
     assert "partial finding" in comment["body"]
     assert not api.fake.reviews.get(("acme/app", 12))  # never a verdict
-    assert world.statuses()[-1]["state"] == "failure"
+    assert world.statuses() == []
+
+    # The terminal status waits behind the claim status. Make that transient
+    # retry due, as the plane's periodic action loop eventually does.
+    api.db.execute(
+        "UPDATE plane_actions SET not_before = CURRENT_TIMESTAMP "
+        "WHERE job_id = %s AND kind = 'status' "
+        "AND payload->>'state' = 'pending' AND state = 'pending'",
+        (job["job_id"],),
+    )
     world.run_actions()
+    assert [status["state"] for status in world.statuses()] == ["pending", "failure"]
+    assert all(a["state"] == "done" for a in world.actions(job["job_id"]))
+    assert world.run_actions() == 0
     assert len(_partial(api)) == 1
 
 
