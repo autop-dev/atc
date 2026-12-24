@@ -41,6 +41,15 @@ def branch(client: GitHubClient, token: str, repo: str, branch: str) -> Any:
     ).json()
 
 
+def branch_status(client: GitHubClient, token: str, repo: str, branch: str) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/branches/{branch}",
+        bearer=token,
+        what="GET /repos/{repo}/branches/{branch}",
+    )
+
+
 def branch_sha(client: GitHubClient, token: str, repo: str, branch: str) -> str | None:
     """The branch's head commit, or None when it does not exist (a 404); a
     200 without a commit sha raises `GitHubError`, never reads as absent."""

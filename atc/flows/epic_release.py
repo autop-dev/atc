@@ -433,7 +433,7 @@ def _state(sweep: Any, repo: str, branch: str) -> dict:
             }
     if present is None:
         try:
-            refs.branch(gh, token, repo, branch)
+            refs.branch_status(gh, token, repo, branch)
             present = True
         except GitHubError as exc:
             if exc.status != 404:
