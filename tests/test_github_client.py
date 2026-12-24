@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import httpx
 import pytest
 
+from atc.github import queries
 from atc.github.client import (
     GitHubClient,
     GitHubError,
@@ -59,6 +62,31 @@ def test_a_capped_read_sends_the_token_and_accept_header():
     assert seen["accept-encoding"] == "identity"
 
 
+def test_public_bytes_is_anonymous_and_capped():
+    client = Mock()
+    client.get_capped.return_value = b"manifest"
+
+    assert (
+        queries.public_bytes(
+            client,
+            "autop-dev/skills",
+            "templates/control-repo/manifest.json",
+            "v1.2.3",
+            262_144,
+            what="GET public scaffold manifest",
+        )
+        == b"manifest"
+    )
+    client.get_capped.assert_called_once_with(
+        "/repos/autop-dev/skills/contents/templates/control-repo/manifest.json",
+        what="GET public scaffold manifest",
+        bearer=None,
+        cap=262_144,
+        params={"ref": "v1.2.3"},
+        accept="application/vnd.github.raw+json",
+    )
+
+
 def test_an_identity_label_in_any_case_is_read():
     client = _client(
         lambda request: httpx.Response(
@@ -88,8 +116,6 @@ def test_a_compressed_body_is_refused_unread():
 @pytest.mark.parametrize("path", ["a/../b", "../x", "a//b", "/a", "a/./b", ""])
 def test_a_contents_url_never_carries_a_dot_segment(path):
     """httpx would resolve `..` past `contents/` into another repository."""
-    from atc.github import queries
-
     with pytest.raises(GitHubError):
         queries._contents_url("acme/control", path)
     assert queries._contents_url("acme/control", "a b/c%.md").endswith(

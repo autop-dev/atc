@@ -157,6 +157,19 @@ def test_repository_request():
     )
 
 
+def test_issue_parent_request():
+    client = Mock()
+    client.request.return_value.json.return_value = {"number": 50}
+
+    assert reads.issue_parent(client, "token", REPO, 12) == {"number": 50}
+    client.request.assert_called_once_with(
+        "GET",
+        "/repos/acme/app/issues/12/parent",
+        bearer="token",
+        what="GET /repos/{repo}/issues/{number}/parent",
+    )
+
+
 def test_branch_request():
     client = Mock()
     client.request.return_value.json.return_value = {"name": "epic/x"}

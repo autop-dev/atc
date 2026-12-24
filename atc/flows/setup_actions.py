@@ -122,13 +122,13 @@ def ensure_labels(ctx: Any, action: outbox.Action) -> dict[str, Any]:
 def _scaffold(ctx: Any) -> list[tuple[str, str, str]]:
     # The pinned scaffold is public and outside the tenant's installation.
     # Do not send tenant credentials to it or mint an installation-wide token.
-    manifest_text = ctx.svc.github.get_capped(
-        queries._contents_url(SCAFFOLD_REPO, f"{SCAFFOLD_ROOT}/manifest.json"),
+    manifest_text = queries.public_bytes(
+        ctx.svc.github,
+        SCAFFOLD_REPO,
+        f"{SCAFFOLD_ROOT}/manifest.json",
+        SETUP_SCAFFOLD_REF,
+        SCAFFOLD_CAP,
         what="GET public scaffold manifest",
-        bearer=None,
-        cap=SCAFFOLD_CAP,
-        params={"ref": SETUP_SCAFFOLD_REF},
-        accept="application/vnd.github.raw+json",
     )
     try:
         manifest = json.loads(manifest_text or "")
@@ -153,13 +153,13 @@ def _scaffold(ctx: Any) -> list[tuple[str, str, str]]:
         mode = source_entry.get("mode")
         if source_entry.get("type") != "blob" or mode not in {"100644", "100755"}:
             raise GitHubError(400, "scaffold_mode")
-        data = ctx.svc.github.get_capped(
-            queries._contents_url(SCAFFOLD_REPO, f"{SCAFFOLD_ROOT}/{path}"),
+        data = queries.public_bytes(
+            ctx.svc.github,
+            SCAFFOLD_REPO,
+            f"{SCAFFOLD_ROOT}/{path}",
+            SETUP_SCAFFOLD_REF,
+            SCAFFOLD_CAP,
             what="GET public scaffold file",
-            bearer=None,
-            cap=SCAFFOLD_CAP,
-            params={"ref": SETUP_SCAFFOLD_REF},
-            accept="application/vnd.github.raw+json",
         )
         if data is None or hashlib.sha256(data).hexdigest() != digest:
             raise GitHubError(400, "scaffold_hash")

@@ -28,13 +28,10 @@ class RawCall:
 
 
 ALLOWANCE = {
-    "flows/epic_routing.py": Allowance(4),
     "flows/sweep.py": Allowance(4),
-    "flows/epic.py": Allowance(3),
     "orphans.py": Allowance(3),
     "actions.py": Allowance(2),
     "flows/implementation_hold.py": Allowance(2),
-    "flows/setup_actions.py": Allowance(2),
     "authoring_actions.py": Allowance(1),
     "autop_blocker_task.py": Allowance(1),
     "epic_finding_task.py": Allowance(1),
@@ -127,6 +124,17 @@ def _tree_token_mints() -> dict[str, list[RawCall]]:
 
 def test_tree_matches_allowance():
     assert allowance_errors(_tree_calls(), ALLOWANCE) == []
+
+
+def test_no_private_contents_url_outside_package():
+    root = Path(__file__).parents[1] / "atc"
+    offenders = [
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.py")
+        if not path.relative_to(root).as_posix().startswith("github/")
+        and "_contents_url" in path.read_text()
+    ]
+    assert offenders == []
 
 
 def test_no_installation_token_outside_package():
