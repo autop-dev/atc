@@ -995,10 +995,12 @@ def _retro_file(ctx: _Context, a: store.Action) -> dict[str, Any]:
     for name, color, description in RETRO_LABELS:
         issues.ensure_label(gh, token, repo, name, color, description)
     marker = f"<!-- retro-fp: {p['fingerprint']} -->"
-    for item in gh.paginate_list(
-        f"/repos/{repo}/issues?state=open&labels=retro-proposal",
-        bearer=token,
-        what="GET /repos/{repo}/issues?labels=retro-proposal",
+    for item in issues.list_path(
+        gh,
+        token,
+        repo,
+        "state=open&labels=retro-proposal",
+        "GET /repos/{repo}/issues?labels=retro-proposal",
     ):
         if marker in str(item.get("body") or ""):
             return {"issue": item.get("number"), "note": "already filed"}
@@ -1170,10 +1172,12 @@ def _file_issue(ctx: _Context, a: store.Action) -> dict[str, Any]:
     set on the item the mutation returned — never read back, spike finding)."""
     p = a.payload
     gh, token = ctx.svc.github, ctx.token
-    for item in gh.paginate_list(
-        f"/repos/{ctx.repo}/issues?state=open&labels=autop",
-        bearer=token,
-        what="GET /repos/{repo}/issues?labels=autop",
+    for item in issues.list_path(
+        gh,
+        token,
+        ctx.repo,
+        "state=open&labels=autop",
+        "GET /repos/{repo}/issues?labels=autop",
     ):
         if "pull_request" not in item and item.get("title") == p["title"]:
             return {"issue": item.get("number"), "note": "already filed"}

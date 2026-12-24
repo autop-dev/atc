@@ -154,11 +154,7 @@ def decide(svc: Services, job: dict[str, Any], repo: str, token: str) -> Decisio
         number = int(packet.get("issue") or 0)
         coder = f"{svc.apps['coder'].slug}[bot]"
         since = job["created_at"].isoformat()
-        for comment in gh.paginate_list(
-            f"/repos/{repo}/issues/{number}/comments",
-            bearer=token,
-            what="GET /repos/{repo}/issues/{number}/comments",
-        ):
+        for comment in pulls.issue_comments(gh, token, repo, number):
             login = str((comment.get("user") or {}).get("login") or "").lower()
             if (
                 login == coder.lower()

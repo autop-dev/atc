@@ -352,13 +352,12 @@ def _audit_issues(gh: Any, token: str, repo: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     page = 1
     while True:
-        body = gh.request(
-            "GET",
-            f"/repos/{repo}/issues",
-            what="GET /repos/{repo}/issues",
-            bearer=token,
-            params={"state": "all", "per_page": 100, "page": page},
-        ).json()
+        body = issues.issues_page(
+            gh,
+            token,
+            repo,
+            {"state": "all", "per_page": 100, "page": page},
+        )
         if not isinstance(body, list):
             raise GitHubError(200, "GET /repos/{repo}/issues (not a list)")
         for i in body:

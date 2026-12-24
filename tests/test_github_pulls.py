@@ -249,3 +249,32 @@ def test_list_path_keeps_query_in_path():
         bearer="token",
         what="GET /repos/{repo}/issues?labels=autop",
     )
+
+
+def test_list_params_keeps_params():
+    client = Mock()
+    client.paginate_list.return_value = []
+    params = {"state": "all", "creator": "autop-atc[bot]"}
+
+    assert issues.list_params(client, "token", REPO, params, "issue listing") == []
+    client.paginate_list.assert_called_once_with(
+        "/repos/acme/app/issues",
+        params=params,
+        bearer="token",
+        what="issue listing",
+    )
+
+
+def test_issues_page_is_one_page():
+    client = Mock()
+    client.request.return_value.json.return_value = []
+    params = {"state": "all", "per_page": 100, "page": 2}
+
+    assert issues.issues_page(client, "token", REPO, params) == []
+    client.request.assert_called_once_with(
+        "GET",
+        "/repos/acme/app/issues",
+        what="GET /repos/{repo}/issues",
+        bearer="token",
+        params=params,
+    )

@@ -74,6 +74,33 @@ def list_path(
     )
 
 
+def list_params(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    params: dict[str, Any],
+    what: str,
+) -> list[dict[str, Any]]:
+    return client.paginate_list(
+        f"/repos/{repo}/issues",
+        params=params,
+        bearer=token,
+        what=what,
+    )
+
+
+def issues_page(
+    client: GitHubClient, token: str, repo: str, params: dict[str, Any]
+) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/issues",
+        what="GET /repos/{repo}/issues",
+        bearer=token,
+        params=params,
+    ).json()
+
+
 def hold_issue(client: GitHubClient, token: str, path: str) -> Any:
     return client.request(
         "GET",

@@ -210,11 +210,12 @@ def _recovery(ctx: Any, repo: str, fp: str) -> tuple[dict[str, Any] | None, str 
     """Recover an open create or a closed predecessor after a lost save."""
     what = "GET /repos/{repo}/issues?state=all&creator={bot}"
     opened, closed = [], []
-    for item in ctx.svc.github.paginate_list(
-        f"/repos/{repo}/issues",
-        bearer=ctx.token,
-        what=what,
-        params={"state": "all", "creator": ctx.bot},
+    for item in issues.list_params(
+        ctx.svc.github,
+        ctx.token,
+        repo,
+        {"state": "all", "creator": ctx.bot},
+        what,
     ):
         if (
             not isinstance(item, dict)

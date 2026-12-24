@@ -60,10 +60,12 @@ def _find(ctx, repo: str, mark: str) -> int | None:
     """An open task of this plane's bot carrying the marker. A failed
     listing raises (the action fails and nothing is created): never a
     duplicate on an unreadable lookup, as the core."""
-    for item in ctx.svc.github.paginate_list(
-        f"/repos/{repo}/issues?state=open&labels=human-task",
-        bearer=ctx.token,
-        what="GET /repos/{repo}/issues?labels=human-task",
+    for item in issues.list_path(
+        ctx.svc.github,
+        ctx.token,
+        repo,
+        "state=open&labels=human-task",
+        "GET /repos/{repo}/issues?labels=human-task",
     ):
         if "pull_request" in item or mark not in str(item.get("body") or ""):
             continue
