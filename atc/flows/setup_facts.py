@@ -27,7 +27,7 @@ from typing import Any
 
 from atc import projectconfig, routing
 from atc.db import Rejected
-from atc.github import boardadmin, queries
+from atc.github import boardadmin, queries, repo_auth
 from atc.github.board import BoardError
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.projectconfig import resolve as res
@@ -140,12 +140,12 @@ class _Reader:
             self.blocked = "unreadable"
             return
         try:  # one mint up front: an outage here costs no further call
-            svc.apps["atc"].installation_token(installation_id)
+            repo_auth.installation_token(svc, "atc", installation_id)
         except GitHubError as exc:
             self.blocked = _word(exc)
 
     def token(self) -> str:
-        return self.svc.apps["atc"].installation_token(self.installation_id).token
+        return repo_auth.installation_token(self.svc, "atc", self.installation_id).token
 
     def tree(self, repo: str, ref: str, *, recursive: bool = False):
         return queries.repo_tree(

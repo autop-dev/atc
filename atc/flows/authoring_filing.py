@@ -29,7 +29,7 @@ from typing import Any
 from atc import projectconfig
 from atc.db import Conflict, Rejected
 from atc.flows import authoring_assignees, authoring_validate
-from atc.github import queries, refs
+from atc.github import queries, refs, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.services import Services
 from atc.store import actions as outbox
@@ -495,7 +495,7 @@ def _head(svc: Services, ws: AuthoringStore, session: Session) -> str | None:
     if inst is None or inst.status != "active":
         raise Rejected("install the Autop ATC App on this organisation first")
     try:
-        token = svc.apps["atc"].installation_token(inst.installation_id).token
+        token = repo_auth.installation_token(svc, "atc", inst.installation_id).token
         return refs.branch_sha(svc.github, token, row["full_name"], session.branch)
     except (GitHubUnavailable, GitHubError) as exc:
         raise Rejected("GitHub unavailable; try again") from exc

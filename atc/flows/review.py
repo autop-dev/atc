@@ -108,11 +108,12 @@ class Reads:
 
     @property
     def token(self) -> str:
-        return (
-            self.svc.apps["atc"]
-            .installation_token(self.installation_id, repository_ids=[self.repo_id])
-            .token
-        )
+        return repo_auth.installation_token(
+            self.svc,
+            "atc",
+            self.installation_id,
+            repository_ids=[self.repo_id],
+        ).token
 
     def token_for_repo(self, repo: str) -> str:
         return repo_auth.token_for_repo(self.svc, self.installation_id, repo)

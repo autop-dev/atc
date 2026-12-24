@@ -66,6 +66,21 @@ def scan(source: str) -> list[RawCall]:
     return sorted(found, key=lambda call: (call.line, call.operation))
 
 
+def scan_token_mints(source: str) -> list[RawCall]:
+    """Find direct App token mints; calls through the package seam are safe."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        function = node.func if isinstance(node, ast.Call) else None
+        if not isinstance(function, ast.Attribute):
+            continue
+        if function.attr != "installation_token":
+            continue
+        if isinstance(function.value, ast.Name) and function.value.id == "repo_auth":
+            continue
+        found.append(RawCall(node.lineno, function.attr))
+    return sorted(found, key=lambda call: call.line)
+
+
 def allowance_errors(
     calls: dict[str, list[RawCall]], allowance: dict[str, Allowance]
 ) -> list[str]:
@@ -100,8 +115,30 @@ def _tree_calls() -> dict[str, list[RawCall]]:
     return found
 
 
+def _tree_token_mints() -> dict[str, list[RawCall]]:
+    root = Path(__file__).parents[1] / "atc"
+    found = {}
+    for path in root.rglob("*.py"):
+        relative = path.relative_to(root).as_posix()
+        if relative.startswith("github/"):
+            continue
+        calls = scan_token_mints(path.read_text())
+        if calls:
+            found[relative] = calls
+    return found
+
+
 def test_tree_matches_allowance():
     assert allowance_errors(_tree_calls(), ALLOWANCE) == []
+
+
+def test_no_installation_token_outside_package():
+    assert _tree_token_mints() == {}
+
+
+def test_token_rule_flags_a_mint():
+    source = 'svc.apps["atc"].installation_token(123)\n'
+    assert scan_token_mints(source) == [RawCall(1, "installation_token")]
 
 
 def test_count_above_allowance_fails():
