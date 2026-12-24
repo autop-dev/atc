@@ -49,12 +49,18 @@ def issue(client: GitHubClient, token: str, repo: str, number: int) -> dict[str,
 
 
 def timeline(
-    client: GitHubClient, token: str, repo: str, number: int
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    *,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     return client.paginate_list(
         f"/repos/{repo}/issues/{int(number)}/timeline",
         bearer=token,
         what="GET /repos/{repo}/issues/{number}/timeline",
+        **({"limit": limit} if limit is not None else {}),
     )
 
 

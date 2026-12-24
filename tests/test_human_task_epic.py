@@ -12,7 +12,8 @@ import pytest
 
 from atc.db import Rejected
 from atc.flows import boardrules as rules
-from atc.flows import boardsnap, implement
+from atc.flows import implement
+from atc.github import boardreads
 from atc.store import WorkspaceStore
 from tests.conftest import requires_db
 from tests.test_boardrules import _details, card, epic_family
@@ -34,7 +35,7 @@ EPIC = {
 def test_details_query_requests_parent_labels():
     """The parent's labels ride along with the parent ref so the pick can
     honour a `human-task` epic without a second lookup per card."""
-    q = boardsnap._details_query(["o/r#1"])
+    q = boardreads._details_query(["o/r#1"])
     assert (
         "parent { number repository { nameWithOwner }"
         " labels(first: 30) { nodes { name } } parent { number } }"

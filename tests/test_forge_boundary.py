@@ -29,7 +29,6 @@ class RawCall:
 
 ALLOWANCE = {
     "flows/epic_release.py": Allowance(6),
-    "flows/boardsnap.py": Allowance(5),
     "flows/epic_routing.py": Allowance(4),
     "flows/sweep.py": Allowance(4),
     "flows/epic.py": Allowance(3),
@@ -45,8 +44,6 @@ ALLOWANCE = {
     "human_followup_task.py": Allowance(1),
     "incident_task.py": Allowance(1),
     "flows/audit_actions.py": Allowance(1),
-    "flows/declared_gates.py": Allowance(1),
-    "flows/intake.py": Allowance(1),
     "flows/issue_mention.py": Allowance(1),
     "flows/reap.py": Allowance(1),
     "flows/reconcile.py": Allowance(1),
