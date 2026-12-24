@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from atc.github import issues
+from atc.github import issues, pulls
 
 
 def report_body(repo: str, branch: str, workflow: str, run_url: str) -> str:
@@ -90,10 +90,12 @@ def plan_recovery(w, d, run: dict) -> None:
         # Construct the URL ourselves; never trust a webhook URL for identity.
         "run_url": f"{w.svc.github.web_url}/{w.repo}/actions/runs/{run_id}",
     }
-    for item in w.svc.github.paginate_list(
-        f"/repos/{w.repo}/issues?state=open&labels=autop",
-        bearer=w.token,
-        what="GET /repos/{repo}/issues?labels=autop",
+    for item in issues.list_path(
+        w.svc.github,
+        w.token,
+        w.repo,
+        "state=open&labels=autop",
+        "GET /repos/{repo}/issues?labels=autop",
     ):
         if matches(item, repo=w.repo, bot=w.bots["atc"], recovery=recovery):
             number = int(item["number"])
@@ -123,12 +125,9 @@ def recovered(ctx, current: dict, recovery: dict) -> bool:
     """Revalidate at the mutation boundary; stale green deliveries fail closed."""
     if not matches(current, repo=ctx.repo, bot=ctx.bot, recovery=recovery):
         return False
-    run = ctx.svc.github.request(
-        "GET",
-        f"/repos/{ctx.repo}/actions/runs/{int(recovery['run_id'])}",
-        what="GET /repos/{repo}/actions/runs/{id}",
-        bearer=ctx.token,
-    ).json()
+    run = pulls.workflow_run(
+        ctx.svc.github, ctx.token, ctx.repo, int(recovery["run_id"])
+    )
     original_passed = (
         run.get("status") == "completed"
         and run.get("conclusion") == "success"
@@ -145,15 +144,13 @@ def recovered(ctx, current: dict, recovery: dict) -> bool:
     # Filing deduplicates by open title, so a later red run may share this
     # report. Recovery of the older run must not hide that newer failure.
     latest = (
-        ctx.svc.github.request(
-            "GET",
-            f"/repos/{ctx.repo}/actions/workflows/{workflow_id}/runs",
-            what="GET /repos/{repo}/actions/workflows/{id}/runs",
-            bearer=ctx.token,
-            params={"branch": recovery["branch"], "event": "push", "per_page": 1},
-        )
-        .json()
-        .get("workflow_runs")
+        pulls.workflow_runs_of(
+            ctx.svc.github,
+            ctx.token,
+            ctx.repo,
+            workflow_id,
+            {"branch": recovery["branch"], "event": "push", "per_page": 1},
+        ).get("workflow_runs")
         or []
     )
     return bool(

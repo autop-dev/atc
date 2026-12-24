@@ -33,63 +33,16 @@ from atc import projectconfig
 from atc.flows import ci_rerun, declared_gates, epic_routing, gatedecl, review_rounds
 from atc.flows import mergepolicy as mp
 from atc.flows.intake import planned
-from atc.github import issues, pulls, reads
+from atc.github import issues, pulls, reads, repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.store import actions as outbox
-
-_DETAIL = """
-query PullDetail($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
-    pullRequest(number: $number) {
-      id number title state baseRefName headRefName headRefOid isDraft
-      mergeable mergeStateStatus body
-      autoMergeRequest { enabledAt }
-      labels(first: 100) { nodes { name } }
-      reviews(last: 100) { nodes { state author { login } commit { oid } } }
-      reviewRequests(first: 100) {
-        nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
-      }
-      commits(last: 1) { nodes { commit { statusCheckRollup {
-        contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { databaseId name status conclusion detailsUrl }
-          ... on StatusContext { context state }
-        } }
-      } } } }
-    }
-  }
-}
-""".strip()
-
-_AUTO_MERGE = """
-mutation Arm($id: ID!) {
-  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
-    pullRequest { number }
-  }
-}
-""".strip()
-
-_DISABLE_AUTO_MERGE = """
-mutation Disarm($id: ID!) {
-  disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
-    pullRequest { number }
-  }
-}
-""".strip()
 
 
 def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
     """The PR in the core's `gh pr view --json` shape, plus the review-request
     history and the last needs-human remover from the timeline."""
-    owner, _, name = repo.partition("/")
     try:
-        data = client.graphql(
-            _DETAIL,
-            {"owner": owner, "name": name, "number": int(number)},
-            bearer=token,
-            what="pullRequest detail",
-        )
+        data = pulls.detail_graph(client, token, repo, number)
         repository = data["repository"]
         pr = repository["pullRequest"]
     except (GitHubError, KeyError, TypeError):
@@ -124,11 +77,7 @@ def detail(client, token: str, repo: str, number: int) -> dict[str, Any] | None:
     )
     out["filesKnown"] = files is not None
     try:
-        events = client.paginate_list(
-            f"/repos/{repo}/issues/{int(number)}/timeline",
-            bearer=token,
-            what="GET /repos/{repo}/issues/{number}/timeline",
-        )
+        events = issues.timeline(client, token, repo, number)
         failed = False
     except GitHubError:
         events, failed = [], True
@@ -237,12 +186,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
         )
     except GitHubUnavailable:
         if pr.get("autoMergeRequest") is not None:
-            gh.graphql(
-                _DISABLE_AUTO_MERGE,
-                {"id": pr["id"]},
-                bearer=token,
-                what="disablePullRequestAutoMerge",
-            )
+            pulls.disable_auto_merge(gh, token, pr["id"])
         raise
     if declared_gates.clear_passed_hold(ctx, repo_id, repo, pr, declared):
         reasons = ["declared-ci-gate-hold-clearing"]
@@ -260,12 +204,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
         reasons.extend(mp.declared_check_reasons(pr.get("statusCheckRollup"), declared))
         if reasons:
             if pr.get("autoMergeRequest") is not None:
-                gh.graphql(
-                    _DISABLE_AUTO_MERGE,
-                    {"id": pr["id"]},
-                    bearer=token,
-                    what="disablePullRequestAutoMerge",
-                )
+                pulls.disable_auto_merge(gh, token, pr["id"])
             _escalate_missing_declared_gate(ctx, repo_id, repo, pr, declared, reasons)
             _record(ctx, repo_id, pr, "wait", reasons)
             return "wait:" + ",".join(reasons)
@@ -283,12 +222,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
         and declared is not None
         and declared.ci()
     ):
-        gh.graphql(
-            _DISABLE_AUTO_MERGE,
-            {"id": pr["id"]},
-            bearer=token,
-            what="disablePullRequestAutoMerge",
-        )
+        pulls.disable_auto_merge(gh, token, pr["id"])
     _escalate_missing_declared_gate(ctx, repo_id, repo, pr, declared, reasons)
     snapshot = list(reasons) + (
         ["restricted-path-human-review-required"] if restricted else []
@@ -302,14 +236,7 @@ def consider(ctx, repo_id: int, repo: str, number: int) -> str:
     if stale := _freshen(ctx, repo_id, repo, pr):
         return stale
     try:
-        gh.request(
-            "PUT",
-            f"/repos/{repo}/pulls/{int(number)}/merge",
-            what="PUT /repos/{repo}/pulls/{number}/merge",
-            bearer=token,
-            json={"merge_method": "squash", "sha": pr["headRefOid"]},
-            ok=(200,),
-        )
+        pulls.merge_squash(gh, token, repo, number, pr["headRefOid"])
     except GitHubError as exc:
         _record(
             ctx, repo_id, pr, "merge-failed", [f"merge-command-failed:{exc.status}"]
@@ -531,16 +458,14 @@ def _coder_token(ctx, repo_id: int) -> str:
         covering = installs.covering_installation(conn, "coder", repo_id)
     if covering is None:
         raise _NoCoder("coder-not-installed")
-    return (
-        ctx.svc.apps["coder"]
-        .installation_token(
-            covering,
-            repository_ids=[repo_id],
-            permissions={"contents": "write", "pull_requests": "write"},
-            fresh=True,
-        )
-        .token
-    )
+    return repo_auth.installation_token(
+        ctx.svc,
+        "coder",
+        covering,
+        repository_ids=[repo_id],
+        permissions={"contents": "write", "pull_requests": "write"},
+        fresh=True,
+    ).token
 
 
 def _obligatory_review_wait(reviewers: list[str], pr: dict) -> list[str]:
@@ -690,12 +615,7 @@ def _arm(ctx, repo_id: int, repo: str, pr: dict, *, head_fenced: bool = False) -
         return "wait:epic-base: PR changed before arming"
     gh, token = ctx.svc.github, ctx.token
     if pr.get("autoMergeRequest") is not None and head_fenced:
-        gh.graphql(
-            _DISABLE_AUTO_MERGE,
-            {"id": pr["id"]},
-            bearer=token,
-            what="disablePullRequestAutoMerge",
-        )
+        pulls.disable_auto_merge(gh, token, pr["id"])
     elif pr.get("autoMergeRequest") is not None:
         _record(ctx, repo_id, pr, "already-armed", [])
         return "already-armed"
@@ -703,14 +623,7 @@ def _arm(ctx, repo_id: int, repo: str, pr: dict, *, head_fenced: bool = False) -
         return stale
     try:
         if (pr.get("mergeStateStatus") or "").upper() in mp.SAFE_MERGE_STATES:
-            gh.request(
-                "PUT",
-                f"/repos/{repo}/pulls/{int(pr['number'])}/merge",
-                what="PUT /repos/{repo}/pulls/{number}/merge",
-                bearer=token,
-                json={"merge_method": "squash", "sha": pr["headRefOid"]},
-                ok=(200,),
-            )
+            pulls.merge_squash(gh, token, repo, int(pr["number"]), pr["headRefOid"])
             _forget(ctx, repo_id, pr["number"])
             return "merged"
         if head_fenced:
@@ -718,12 +631,7 @@ def _arm(ctx, repo_id: int, repo: str, pr: dict, *, head_fenced: bool = False) -
             reasons = [f"merge-state-not-safe:{state}"]
             _record(ctx, repo_id, pr, "wait", reasons)
             return "wait:" + ",".join(reasons)
-        gh.graphql(
-            _AUTO_MERGE,
-            {"id": pr["id"]},
-            bearer=token,
-            what="enablePullRequestAutoMerge",
-        )
+        pulls.enable_auto_merge(gh, token, pr["id"])
     except GitHubError as exc:
         _record(ctx, repo_id, pr, f"arm-failed:{exc.status}", [])
         return f"arm-failed:{exc.status}"

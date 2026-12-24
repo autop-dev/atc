@@ -185,6 +185,7 @@ class FakeGitHub(
         self.fail_rerun_after: int | None = None  # 503 once N reruns applied
         self.threads: dict[tuple[str, int], list[dict[str, Any]]] = {}
         self.branches: set[tuple[str, str]] = set()
+        self.branch_non_json: set[tuple[str, str]] = set()
         self.branch_heads: dict[tuple[str, str], str] = {}  # (repo, branch) → sha
         self.pull_list: dict[str, list[dict[str, Any]]] = {}  # repo → closed PRs
         self.writes: list[dict[str, Any]] = []
@@ -422,6 +423,8 @@ class FakeGitHub(
             if self._authorised(bearer, repo) is None:
                 return httpx.Response(404)
             branch = "/".join(parts[5:])
+            if (repo, branch) in self.branch_non_json:
+                return httpx.Response(200, content=b"not json")
             if (repo, branch) in self.branch_heads:
                 sha = self.branch_heads[(repo, branch)]
                 return httpx.Response(

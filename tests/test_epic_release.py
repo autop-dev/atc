@@ -410,6 +410,20 @@ def test_an_epic_in_control_releases_once_in_its_product_repo(world, api):
 
 
 @requires_db
+def test_a_present_branch_with_a_non_json_body_still_releases(world, api):
+    fake = api.fake
+    _epic(fake, "Integration repositories: `acme/app`.")
+    fake.branch_non_json.add(("acme/app", BRANCH))
+
+    run_sweep(world)
+
+    (job,) = _rows(api)
+    assert job["repo_id"] == APP["id"]
+    assert job["packet"]["branch"] == BRANCH
+    assert _escalations(fake) == []
+
+
+@requires_db
 def test_release_builds_no_finalize_for_a_repo_with_an_unfiled_finding(world, api):
     fake = api.fake
     _epic(

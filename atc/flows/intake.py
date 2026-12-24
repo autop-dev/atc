@@ -44,6 +44,7 @@ from atc.db import Conflict, Rejected
 from atc.flows import autop_blocker, comment_intake, followups, issue_mention, prepare
 from atc.flows.outcomes import MARKER, MAX_QUESTION_RESUMES
 from atc.github import reads as github_reads
+from atc.github import repo_auth
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.services import Services
 from atc.store import WorkspaceStore, counters, coverage, intake
@@ -141,7 +142,7 @@ class Work:
 
     @property
     def token(self) -> str:
-        return self.svc.apps["atc"].installation_token(self.installation_id).token
+        return repo_auth.installation_token(self.svc, "atc", self.installation_id).token
 
     def note(self, text: str) -> None:
         self.notes.append(text)
@@ -634,6 +635,7 @@ def release_freeform_block(w: Work, d: Delivery, issue: dict[str, Any]) -> None:
     failed read keeps the card where it is (fail closed); the `from` guard
     makes the move a no-op unless the card is still Blocked."""
     from atc.flows.boardrules import parse_blockers
+    from atc.github import issues
 
     number = int(issue.get("number") or 0)
     sender = str((d.payload.get("sender") or {}).get("login") or "")
@@ -644,11 +646,7 @@ def release_freeform_block(w: Work, d: Delivery, issue: dict[str, Any]) -> None:
     if _followup_pending(w, number):
         return
     try:
-        native = w.svc.github.paginate_list(
-            f"/repos/{w.repo}/issues/{number}/dependencies/blocked_by",
-            bearer=w.token,
-            what="GET /repos/{repo}/issues/{n}/dependencies/blocked_by",
-        )
+        native = issues.blocked_by(w.svc.github, w.token, w.repo, number)
     except (GitHubError, GitHubUnavailable, Rejected) as exc:
         w.note(f"{w.repo}#{number}: blocker read failed ({type(exc).__name__})")
         return

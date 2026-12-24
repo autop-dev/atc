@@ -48,6 +48,78 @@ def issue(client: GitHubClient, token: str, repo: str, number: int) -> dict[str,
     ).json()
 
 
+def timeline(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    return client.paginate_list(
+        f"/repos/{repo}/issues/{int(number)}/timeline",
+        bearer=token,
+        what="GET /repos/{repo}/issues/{number}/timeline",
+        **({"limit": limit} if limit is not None else {}),
+    )
+
+
+def list_path(
+    client: GitHubClient, token: str, repo: str, query: str, what: str
+) -> list[dict[str, Any]]:
+    return client.paginate_list(
+        f"/repos/{repo}/issues?{query}",
+        bearer=token,
+        what=what,
+    )
+
+
+def list_params(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    params: dict[str, Any],
+    what: str,
+) -> list[dict[str, Any]]:
+    return client.paginate_list(
+        f"/repos/{repo}/issues",
+        params=params,
+        bearer=token,
+        what=what,
+    )
+
+
+def issues_page(
+    client: GitHubClient, token: str, repo: str, params: dict[str, Any]
+) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/issues",
+        what="GET /repos/{repo}/issues",
+        bearer=token,
+        params=params,
+    ).json()
+
+
+def hold_issue(client: GitHubClient, token: str, path: str) -> Any:
+    return client.request(
+        "GET",
+        "/" + path,
+        bearer=token,
+        what="GET implementation issue hold",
+    ).json()
+
+
+def hold_dependencies(client: GitHubClient, token: str, path: str, page: int) -> Any:
+    return client.request(
+        "GET",
+        "/" + path,
+        bearer=token,
+        params={"per_page": 100, "page": page},
+        what="GET implementation dependencies",
+    ).json()
+
+
 def label_names(payload: dict[str, Any]) -> set[str]:
     return {
         str(label.get("name"))

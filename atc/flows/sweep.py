@@ -67,7 +67,7 @@ from atc.flows import (
     timeout_handoff,
 )
 from atc.flows import boardrules as rules
-from atc.github import board, issues, pulls, reads
+from atc.github import board, issues, pulls, reads, refs, repo_auth
 from atc.github.client import GitHubError
 from atc.services import Services
 from atc.store import actions as outbox
@@ -115,7 +115,7 @@ class Sweep:
 
     @property
     def token(self) -> str:
-        return self.svc.apps["atc"].installation_token(self.installation_id).token
+        return repo_auth.installation_token(self.svc, "atc", self.installation_id).token
 
     # ── inputs from the store ────────────────────────────────────────────────
 
@@ -186,9 +186,7 @@ class Sweep:
         """`_guard_graphql_budget`: skip below the floor (fail open when the
         quota is unreadable)."""
         try:
-            body = self.svc.github.request(
-                "GET", "/rate_limit", what="GET /rate_limit", bearer=self.token
-            ).json()
+            body = reads.rate_limit(self.svc.github, self.token)
             quota = (body.get("resources") or {}).get("graphql") or {}
             remaining = int(quota["remaining"])
         except (GitHubError, KeyError, TypeError, ValueError):
@@ -495,12 +493,7 @@ class Sweep:
         repo, _, num = ref.partition("#")
         try:
             sub_id = issues.issue(gh, token, repo, int(num))["id"]
-            cur = gh.request(
-                "GET",
-                f"/repos/{repo}/issues/{num}/parent",
-                what="GET /repos/{repo}/issues/{number}/parent",
-                bearer=token,
-            ).json()
+            cur = reads.issue_parent(gh, token, repo, int(num))
         except (GitHubError, KeyError):
             return False
         cur_repo = (
@@ -513,22 +506,8 @@ class Sweep:
         if (top_repo, top_n) == (cur_repo, cur["number"]):
             return True
         try:
-            gh.request(
-                "DELETE",
-                f"/repos/{cur_repo}/issues/{cur['number']}/sub_issue",
-                what="DELETE /repos/{repo}/issues/{number}/sub_issue",
-                bearer=token,
-                json={"sub_issue_id": sub_id},
-                ok=(200, 204),
-            )
-            gh.request(
-                "POST",
-                f"/repos/{top_repo}/issues/{top_n}/sub_issues",
-                what="POST /repos/{repo}/issues/{number}/sub_issues",
-                bearer=token,
-                json={"sub_issue_id": sub_id},
-                ok=(200, 201),
-            )
+            refs.remove_sub_issue(gh, token, cur_repo, int(cur["number"]), sub_id)
+            refs.add_sub_issue_raw(gh, token, top_repo, int(top_n), sub_id)
         except GitHubError:
             return False
         return True

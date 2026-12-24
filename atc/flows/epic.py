@@ -35,7 +35,7 @@ from atc.db import Rejected
 from atc.flows import boardrules as rules
 from atc.flows import implement, read_repos
 from atc.flows.review import Reads
-from atc.github import issues, queries
+from atc.github import issues, pulls, queries, refs
 from atc.github.client import GitHubError
 from atc.redact import redact_text
 from atc.services import Services
@@ -113,11 +113,11 @@ def branch_repos(
     for repo_id in sorted({*project.repo_ids, project.control_repo_id}):
         name = implement._repo_name(svc, repo_id)
         try:
-            svc.github.request(
-                "GET",
-                f"/repos/{name}/branches/{branch}",
-                what="GET /repos/{repo}/branches/{branch}",
-                bearer=token(name) if callable(token) else token,
+            refs.branch_status(
+                svc.github,
+                token(name) if callable(token) else token,
+                name,
+                branch,
             )
         except GitHubError as exc:
             if exc.status != 404:
@@ -308,22 +308,16 @@ def build_epic_finalize_job(
     deploy_blockers = sorted(ref for ref, _task in blocked)
     token = reads.token
     try:
-        svc.github.request(
-            "GET",
-            f"/repos/{reads.repo}/branches/{branch}",
-            what="GET /repos/{repo}/branches/{branch}",
-            bearer=token,
-        )
+        refs.branch_status(svc.github, token, reads.repo, branch)
     except GitHubError as exc:
         if exc.status != 404:
             raise
-        merged = svc.github.request(
-            "GET",
-            f"/repos/{reads.repo}/pulls",
-            what="GET /repos/{repo}/pulls",
-            bearer=token,
-            params={"state": "closed", "head": f"{reads.repo.split('/')[0]}:{branch}"},
-        ).json()
+        merged = pulls.pulls_page(
+            svc.github,
+            token,
+            reads.repo,
+            {"state": "closed", "head": f"{reads.repo.split('/')[0]}:{branch}"},
+        )
         number = next((p.get("number") for p in merged if p.get("merged_at")), None)
         if number:
             raise Rejected(

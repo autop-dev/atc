@@ -25,6 +25,96 @@ FILES_LIMIT = 3_000
 # `compare` lists at most 300 files; the exact ceiling may be truncated.
 COMPARE_FILES_LIMIT = 300
 
+_DETAIL = """
+query PullDetail($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      id number title state baseRefName headRefName headRefOid isDraft
+      mergeable mergeStateStatus body
+      autoMergeRequest { enabledAt }
+      labels(first: 100) { nodes { name } }
+      reviews(last: 100) { nodes { state author { login } commit { oid } } }
+      reviewRequests(first: 100) {
+        nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
+      }
+      commits(last: 1) { nodes { commit { statusCheckRollup {
+        contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { databaseId name status conclusion detailsUrl }
+          ... on StatusContext { context state }
+        } }
+      } } } }
+    }
+  }
+}
+""".strip()
+
+_AUTO_MERGE = """
+mutation Arm($id: ID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
+    pullRequest { number }
+  }
+}
+""".strip()
+
+_DISABLE_AUTO_MERGE = """
+mutation Disarm($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
+    pullRequest { number }
+  }
+}
+""".strip()
+
+
+def detail_graph(
+    client: GitHubClient, token: str, repo: str, number: int
+) -> dict[str, Any]:
+    owner, _, name = repo.partition("/")
+    return client.graphql(
+        _DETAIL,
+        {"owner": owner, "name": name, "number": int(number)},
+        bearer=token,
+        what="pullRequest detail",
+    )
+
+
+def enable_auto_merge(client: GitHubClient, token: str, node_id: str) -> dict[str, Any]:
+    return client.graphql(
+        _AUTO_MERGE,
+        {"id": node_id},
+        bearer=token,
+        what="enablePullRequestAutoMerge",
+    )
+
+
+def disable_auto_merge(
+    client: GitHubClient, token: str, node_id: str
+) -> dict[str, Any]:
+    return client.graphql(
+        _DISABLE_AUTO_MERGE,
+        {"id": node_id},
+        bearer=token,
+        what="disablePullRequestAutoMerge",
+    )
+
+
+def merge_squash(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    sha: str,
+) -> Any:
+    return client.request(
+        "PUT",
+        f"/repos/{repo}/pulls/{int(number)}/merge",
+        what="PUT /repos/{repo}/pulls/{number}/merge",
+        bearer=token,
+        json={"merge_method": "squash", "sha": sha},
+        ok=(200,),
+    )
+
 
 def _response_json(response: Any, what: str) -> Any:
     try:
@@ -33,12 +123,44 @@ def _response_json(response: Any, what: str) -> Any:
         raise GitHubError(502, f"{what} (malformed response)") from None
 
 
-def pull(client: GitHubClient, token: str, repo: str, number: int) -> dict[str, Any]:
+def pull(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    number: int,
+    *,
+    what: str = "GET /repos/{repo}/pulls/{number}",
+) -> dict[str, Any]:
     return client.request(
         "GET",
         f"/repos/{repo}/pulls/{int(number)}",
-        what="GET /repos/{repo}/pulls/{number}",
+        what=what,
         bearer=token,
+    ).json()
+
+
+def pulls_page(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    params: dict[str, Any],
+) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/pulls",
+        what="GET /repos/{repo}/pulls",
+        bearer=token,
+        params=params,
+    ).json()
+
+
+def check_runs(client: GitHubClient, token: str, repo: str, sha: str) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/commits/{sha}/check-runs",
+        what="GET /repos/{repo}/commits/{sha}/check-runs",
+        bearer=token,
+        params={"per_page": 100},
     ).json()
 
 
@@ -532,6 +654,22 @@ def workflow_run(
         bearer=token,
     ).json()
     return run if isinstance(run, dict) else {}
+
+
+def workflow_runs_of(
+    client: GitHubClient,
+    token: str,
+    repo: str,
+    workflow_id: int,
+    params: dict[str, Any],
+) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/actions/workflows/{int(workflow_id)}/runs",
+        what="GET /repos/{repo}/actions/workflows/{id}/runs",
+        bearer=token,
+        params=params,
+    ).json()
 
 
 def rerun_failed_jobs(client: GitHubClient, token: str, repo: str, run_id: int) -> None:

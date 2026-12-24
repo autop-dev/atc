@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import pytest
 
+from atc.github import repo_auth
 from atc.github.apps import AppNotConfigured, GitHubApps
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
 from atc.github.webhooks import signature_valid
@@ -84,6 +87,56 @@ def test_unconfigured_app_is_an_error_not_a_fallback():
     apps = GitHubApps({})
     with pytest.raises(AppNotConfigured):
         apps["coder"]
+
+
+def test_installation_token_passes_only_given_arguments(world):
+    app = Mock()
+    expected = object()
+    app.installation_token.return_value = expected
+    svc = Mock()
+    svc.apps = {"coder": app}
+
+    assert repo_auth.installation_token(svc, "coder", 12) is expected
+    app.installation_token.assert_called_once_with(12)
+
+    app.installation_token.reset_mock()
+    assert (
+        repo_auth.installation_token(
+            svc,
+            "coder",
+            12,
+            repository_ids=[42],
+            permissions={"contents": "read"},
+            fresh=True,
+        )
+        is expected
+    )
+    app.installation_token.assert_called_once_with(
+        12,
+        repository_ids=[42],
+        permissions={"contents": "read"},
+        fresh=True,
+    )
+
+    fake, apps = world
+    actual = Mock()
+    actual.apps = apps
+    first = repo_auth.installation_token(
+        actual, "coder", 12, repository_ids=[42], permissions={"contents": "read"}
+    )
+    second = repo_auth.installation_token(
+        actual, "coder", 12, repository_ids=[42], permissions={"contents": "read"}
+    )
+    assert first is second
+    assert len(fake.minted) == 1
+
+
+def test_installation_token_unconfigured_app_raises_same():
+    class Service:
+        apps = GitHubApps({})
+
+    with pytest.raises(AppNotConfigured, match="GitHub App 'coder' is not configured"):
+        repo_auth.installation_token(Service(), "coder", 12)
 
 
 @pytest.mark.parametrize(

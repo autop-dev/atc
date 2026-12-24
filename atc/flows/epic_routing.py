@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from atc.db import Rejected
+from atc.github import reads, refs
 from atc.github.client import GitHubError
 
 
@@ -56,9 +57,7 @@ def _default_branch(svc, token: str, repo: str) -> str:
     branch = row and row["default_branch"]
     if not branch:
         try:
-            found = svc.github.request(
-                "GET", f"/repos/{repo}", bearer=token, what="GET /repos/{repo}"
-            ).json()
+            found = reads.repository(svc.github, token, repo, what="GET /repos/{repo}")
             branch = found.get("default_branch")
         except (AttributeError, ValueError) as exc:
             raise Rejected("epic-base: lookup unavailable") from exc
@@ -96,8 +95,6 @@ def root_parent(
     relations=None,
     issue=None,
 ):
-    from atc.github import reads
-
     found, seen = None, set()
     current = issue
     for _ in range(4):
@@ -106,18 +103,16 @@ def root_parent(
             raise Rejected("epic-base: parent outside project or cyclic ancestry")
         seen.add(key)
         try:
-            parent = client.request(
-                "GET",
-                f"/repos/{repo}/issues/{number}/parent",
-                bearer=(
-                    relations
-                    if relations is not None
-                    else token(repo)
-                    if callable(token)
-                    else token
-                ),
-                what="GET /repos/{repo}/issues/{number}/parent",
-            ).json()
+            parent = reads.issue_parent(
+                client,
+                relations
+                if relations is not None
+                else token(repo)
+                if callable(token)
+                else token,
+                repo,
+                number,
+            )
         except GitHubError as exc:
             if exc.status == 404:
                 repo_token = token(repo) if callable(token) else token
@@ -246,12 +241,7 @@ def resolve(
         if mirror:
             raise Rejected("epic-base: direct story mirrors the integration branch")
         try:
-            client.request(
-                "GET",
-                f"/repos/{repo}/branches/{branch}",
-                bearer=repo_token,
-                what="GET /repos/{repo}/branches/{branch}",
-            )
+            refs.branch_status(client, repo_token, repo, branch)
         except GitHubError as exc:
             if exc.status == 404:
                 return None, parent["ref"]
@@ -260,12 +250,7 @@ def resolve(
     if (base and base != branch) or (mirror and mirror != branch):
         raise Rejected("epic-base: requested base disagrees with parent")
     try:
-        client.request(
-            "GET",
-            f"/repos/{repo}/branches/{branch}",
-            bearer=repo_token,
-            what="GET /repos/{repo}/branches/{branch}",
-        )
+        refs.branch_status(client, repo_token, repo, branch)
     except GitHubError as exc:
         raise Rejected(
             "epic-base: integration branch unavailable in implementation repository"

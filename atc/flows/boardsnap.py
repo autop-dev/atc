@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 from atc.flows import boardrules as rules
-from atc.github import board
+from atc.github import board, boardreads, issues
 from atc.github.client import GitHubClient, GitHubError
 
 DETAILS_CHUNK = 30
@@ -30,37 +30,7 @@ OPEN_PR_PAGE = 30
 OPEN_PR_LIMIT = 1000
 
 
-class SnapshotError(RuntimeError):
-    """A read the sweep cannot act without failed; the sweep does nothing."""
-
-
-def _details_query(refs: list[str]) -> str:
-    parts = []
-    for i, ref in enumerate(refs):
-        if not rules.valid_ref(ref):
-            raise SnapshotError(f"malformed ref {ref!r}")
-        owner_repo, num = ref.split("#")
-        owner, name = owner_repo.split("/")
-        parts.append(
-            f'i{i}: repository(owner: "{owner}", name: "{name}") {{'
-            f" issue(number: {int(num)}) {{"
-            " id number title state body updatedAt"
-            " labels(first: 30) { nodes { name } pageInfo { hasNextPage } }"
-            " comments(last: 1) { nodes { id } }"
-            # The parent's labels ride along so a `human-task` epic holds
-            # every sub-issue without a second per-card lookup (core 5484f86).
-            " parent { number repository { nameWithOwner }"
-            " labels(first: 30) { nodes { name } } parent { number } }"
-            " subIssuesSummary { total completed }"
-            " closedByPullRequestsReferences(first: 10, includeClosedPrs: true)"
-            " { totalCount nodes { number state isDraft mergeStateStatus baseRefName"
-            " headRefName repository { nameWithOwner } } } } }"
-        )
-    return (
-        "query IssueDetails {\n"
-        + "\n".join(parts)
-        + "\nrateLimit { cost remaining resetAt }\n}"
-    )
+SnapshotError = boardreads.SnapshotError
 
 
 def issue_details(
@@ -70,9 +40,7 @@ def issue_details(
     for start in range(0, len(refs), DETAILS_CHUNK):
         chunk = refs[start : start + DETAILS_CHUNK]
         try:
-            data = client.graphql(
-                _details_query(chunk), {}, bearer=token, what="issue details"
-            )
+            data = boardreads.issue_details(client, token, chunk)
         except GitHubError as exc:
             raise SnapshotError(f"issue details failed: {exc}") from exc
         cost += int((data.get("rateLimit") or {}).get("cost") or 0)
@@ -81,21 +49,6 @@ def issue_details(
             if node:
                 out[ref] = node
     return out, cost
-
-
-_OPEN_PRS = """
-query OpenPullRequests($owner: String!, $name: String!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 30, after: $cursor, states: [OPEN]) {
-      totalCount pageInfo { hasNextPage endCursor }
-      nodes { number state isDraft mergeStateStatus baseRefName headRefName
-              headRefOid body createdAt author { login __typename }
-              labels(first: 30) { nodes { name } } }
-    }
-  }
-  rateLimit { cost remaining resetAt }
-}
-""".strip()
 
 
 def open_pr_rows(
@@ -111,12 +64,7 @@ def open_pr_rows(
         cursor, seen, total, ok = None, set(), None, True
         while True:
             try:
-                data = client.graphql(
-                    _OPEN_PRS,
-                    {"owner": owner, "name": name, "cursor": cursor},
-                    bearer=token,
-                    what="open pull requests",
-                )
+                data = boardreads.open_pulls_page(client, token, owner, name, cursor)
             except GitHubError:
                 ok = False
                 break
@@ -177,11 +125,7 @@ def native_blockers(
         if card["status"] not in rules.DEPENDENCY_STATUSES and card["ref"] not in also:
             continue
         try:
-            rows = client.paginate_list(
-                f"/repos/{card['repo']}/issues/{int(card['number'])}/dependencies/blocked_by",
-                bearer=token,
-                what="GET /repos/{repo}/issues/{n}/dependencies/blocked_by",
-            )
+            rows = issues.blocked_by(client, token, card["repo"], int(card["number"]))
         except GitHubError:
             if failed is not None:
                 failed.add(card["ref"])
@@ -208,11 +152,7 @@ def blockers_removed(
     failed: set[str] = set()
     for card in cards:
         try:
-            events = client.paginate_list(
-                f"/repos/{card['repo']}/issues/{int(card['number'])}/timeline",
-                bearer=token,
-                what="GET /repos/{repo}/issues/{number}/timeline",
-            )
+            events = issues.timeline(client, token, card["repo"], int(card["number"]))
         except GitHubError:
             failed.add(card["ref"])
             continue
@@ -241,24 +181,10 @@ def ref_details(
     valid = sorted(r for r in refs if rules.valid_ref(r))
     for start in range(0, len(valid), DETAILS_CHUNK):
         chunk = valid[start : start + DETAILS_CHUNK]
-        parts = []
-        for i, ref in enumerate(chunk):
-            owner_repo, num = ref.split("#")
-            owner, name = owner_repo.split("/")
-            parts.append(
-                f'b{i}: repository(owner: "{owner}", name: "{name}") '
-                f"{{ issueOrPullRequest(number: {int(num)}) "
-                "{ ... on Issue { state labels(first: 50) { nodes { name } } } "
-                "... on PullRequest { state } } }"
-            )
         try:
             # Per alias: one deleted or unreadable blocker leaves
             # only its own ref unknown, not every ref in its chunk.
-            data, failed = client.graphql_aliases(
-                "query RefStates {\n" + "\n".join(parts) + "\n}",
-                bearer=token,
-                what="blocker states",
-            )
+            data, failed = boardreads.blocker_states(client, token, chunk)
         except GitHubError:
             continue  # unknown stays open
         for i, ref in enumerate(chunk):

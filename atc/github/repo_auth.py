@@ -1,6 +1,29 @@
-"""Select a single repository credential for nested plane reads."""
+"""Select installation credentials for plane forge calls."""
 
+from collections.abc import Iterable, Mapping
+
+from atc.github.apps import InstallationToken
 from atc.github.client import GitHubError, GitHubRefused
+
+
+def installation_token(
+    svc,
+    app: str,
+    installation_id: int,
+    *,
+    repository_ids: Iterable[int] | None = None,
+    permissions: Mapping[str, str] | None = None,
+    fresh: bool = False,
+) -> InstallationToken:
+    """Mint through the named App without changing its token-cache inputs."""
+    kwargs = {}
+    if repository_ids is not None:
+        kwargs["repository_ids"] = repository_ids
+    if permissions is not None:
+        kwargs["permissions"] = permissions
+    if fresh:
+        kwargs["fresh"] = True
+    return svc.apps[app].installation_token(installation_id, **kwargs)
 
 
 def relationship_token(svc, installation_id: int, repo_ids) -> str:
@@ -9,15 +32,13 @@ def relationship_token(svc, installation_id: int, repo_ids) -> str:
     if not ids:
         raise GitHubRefused("relationship credential requires repositories")
     try:
-        return (
-            svc.apps["atc"]
-            .installation_token(
-                installation_id,
-                repository_ids=ids,
-                permissions={"issues": "read"},
-            )
-            .token
-        )
+        return installation_token(
+            svc,
+            "atc",
+            installation_id,
+            repository_ids=ids,
+            permissions={"issues": "read"},
+        ).token
     except ValueError:
         raise GitHubError(
             0, "relationship installation token (unreadable body)"
@@ -40,8 +61,6 @@ def token_for_repo(svc, installation_id: int, repo: str) -> str:
         ).fetchone()
     if row is None:
         raise GitHubRefused("repository outside the installation's organisation")
-    return (
-        svc.apps["atc"]
-        .installation_token(installation_id, repository_ids=[int(row["id"])])
-        .token
-    )
+    return installation_token(
+        svc, "atc", installation_id, repository_ids=[int(row["id"])]
+    ).token

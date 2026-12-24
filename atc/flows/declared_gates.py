@@ -7,6 +7,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from atc.flows import gatedecl
+from atc.github import issues
 from atc.github.client import GitHubError
 from atc.store import actions as outbox
 
@@ -21,12 +22,7 @@ def label_event(client, token: str, repo: str, number: int, bot: str) -> int | N
     belong to another hold. Recovery must match the handoff's event ID.
     """
     try:
-        events = client.paginate_list(
-            f"/repos/{repo}/issues/{int(number)}/timeline",
-            bearer=token,
-            what="GET /repos/{repo}/issues/{number}/timeline",
-            limit=1000,
-        )
+        events = issues.timeline(client, token, repo, number, limit=1000)
     except GitHubError:
         return None
     if len(events) > 1000:
