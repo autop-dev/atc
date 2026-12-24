@@ -153,6 +153,10 @@ def test_a_turn_capped_review_attaches_its_partial_output_once(world, api):
         "reviewer_healthy": False,
     }
     assert world.report(job, outcome, "fail").json()["job_state"] == "failed"
+    # Report actions run after the response.  The partial comment has its own
+    # action group, so observing it does not prove the job's status group has
+    # also drained.
+    world.run_actions()
     (comment,) = _partial(api)
     assert comment["user"]["login"] == "autop-atc[bot]"
     assert "Partial automated review output" in comment["body"]
