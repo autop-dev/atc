@@ -37,6 +37,15 @@ def repository(
     ).json()
 
 
+def rate_limit(client: GitHubClient, token: str) -> dict[str, Any]:
+    return client.request(
+        "GET",
+        "/rate_limit",
+        what="GET /rate_limit",
+        bearer=token,
+    ).json()
+
+
 def issue_parent(client: GitHubClient, token: str, repo: str, number: int) -> Any:
     return client.request(
         "GET",

@@ -79,10 +79,12 @@ def _project_repos(ctx) -> list[str]:
 
 def _find_task(ctx, marker: str) -> dict[str, Any] | None:
     for repo in [ctx.repo, *[r for r in _project_repos(ctx) if r != ctx.repo]]:
-        listed = ctx.svc.github.paginate_list(
-            f"/repos/{repo}/issues?state=open&labels=human-task",
-            bearer=ctx.token_for_repo(repo),
-            what="GET /repos/{repo}/issues?labels=human-task",
+        listed = issues.list_path(
+            ctx.svc.github,
+            ctx.token_for_repo(repo),
+            repo,
+            "state=open&labels=human-task",
+            "GET /repos/{repo}/issues?labels=human-task",
         )
         for item in listed:
             if "pull_request" in item or marker not in str(item.get("body") or ""):
@@ -141,21 +143,11 @@ def _task(ctx, a: store.Action) -> dict[str, Any]:
 
 
 def _depends(ctx, a: store.Action, task: dict[str, Any]) -> None:
-    path = f"/repos/{ctx.repo}/issues/{int(a.number)}/dependencies/blocked_by"
-    existing = ctx.svc.github.paginate_list(
-        path,
-        bearer=ctx.token,
-        what="GET /repos/{repo}/issues/{n}/dependencies/blocked_by",
-    )
+    existing = issues.blocked_by(ctx.svc.github, ctx.token, ctx.repo, int(a.number))
     if any(int(item.get("id") or 0) == int(task["id"]) for item in existing):
         return
-    ctx.svc.github.request(
-        "POST",
-        path,
-        what="POST /repos/{repo}/issues/{n}/dependencies/blocked_by",
-        bearer=ctx.token,
-        json={"issue_id": int(task["id"])},
-        ok=(200, 201),
+    issues.add_blocked_by(
+        ctx.svc.github, ctx.token, ctx.repo, int(a.number), int(task["id"])
     )
 
 

@@ -199,3 +199,30 @@ def add_sub_issue(
         )
         if not any(int(s.get("id") or 0) == int(sub_issue_id) for s in subs):
             raise
+
+
+def remove_sub_issue(
+    client: GitHubClient, token: str, repo: str, parent_number: int, sub_issue_id: int
+) -> None:
+    client.request(
+        "DELETE",
+        f"/repos/{repo}/issues/{int(parent_number)}/sub_issue",
+        what="DELETE /repos/{repo}/issues/{number}/sub_issue",
+        bearer=token,
+        json={"sub_issue_id": int(sub_issue_id)},
+        ok=(200, 204),
+    )
+
+
+def add_sub_issue_raw(
+    client: GitHubClient, token: str, repo: str, parent_number: int, sub_issue_id: int
+) -> None:
+    """Add without `add_sub_issue`'s 422 reconciliation read."""
+    client.request(
+        "POST",
+        f"/repos/{repo}/issues/{int(parent_number)}/sub_issues",
+        what="POST /repos/{repo}/issues/{number}/sub_issues",
+        bearer=token,
+        json={"sub_issue_id": int(sub_issue_id)},
+        ok=(200, 201),
+    )

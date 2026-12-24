@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 
 from atc.db import Rejected
-from atc.github import repo_auth
+from atc.github import issues, repo_auth
 from atc.github.client import GitHubError
 from atc.store import intake
 from atc.store.leases import OUTCOMES, LeaseStore
@@ -92,21 +92,10 @@ def check(gh, token: str | Callable[[str], str], repo: str, issue: int) -> str:
         try:
             auth = token("/".join(path.split("/")[1:3])) if callable(token) else token
             if not pages:
-                return gh.request(
-                    "GET",
-                    "/" + path,
-                    bearer=auth,
-                    what="GET implementation issue hold",
-                ).json()
+                return issues.hold_issue(gh, auth, path)
             result = []
             for page in range(1, 11):
-                rows = gh.request(
-                    "GET",
-                    "/" + path,
-                    bearer=auth,
-                    params={"per_page": 100, "page": page},
-                    what="GET implementation dependencies",
-                ).json()
+                rows = issues.hold_dependencies(gh, auth, path, page)
                 result.append(rows)
                 if not isinstance(rows, list) or len(rows) < 100:
                     return result
