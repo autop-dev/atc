@@ -74,6 +74,25 @@ def list_path(
     )
 
 
+def hold_issue(client: GitHubClient, token: str, path: str) -> Any:
+    return client.request(
+        "GET",
+        "/" + path,
+        bearer=token,
+        what="GET implementation issue hold",
+    ).json()
+
+
+def hold_dependencies(client: GitHubClient, token: str, path: str, page: int) -> Any:
+    return client.request(
+        "GET",
+        "/" + path,
+        bearer=token,
+        params={"per_page": 100, "page": page},
+        what="GET implementation dependencies",
+    ).json()
+
+
 def label_names(payload: dict[str, Any]) -> set[str]:
     return {
         str(label.get("name"))
