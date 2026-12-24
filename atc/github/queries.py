@@ -362,6 +362,19 @@ def _contents_url(repo: str, path: str) -> str:
     return f"/repos/{repo}/contents/{quote(path, safe='/')}"
 
 
+def public_bytes(
+    client: GitHubClient, repo: str, path: str, ref: str, cap: int, *, what: str
+) -> bytes:
+    return client.get_capped(
+        _contents_url(repo, path),
+        what=what,
+        bearer=None,
+        cap=cap,
+        params={"ref": ref},
+        accept="application/vnd.github.raw+json",
+    )
+
+
 def repo_bytes(
     apps: GitHubApps,
     client: GitHubClient,

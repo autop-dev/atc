@@ -37,6 +37,15 @@ def repository(
     ).json()
 
 
+def issue_parent(client: GitHubClient, token: str, repo: str, number: int) -> Any:
+    return client.request(
+        "GET",
+        f"/repos/{repo}/issues/{number}/parent",
+        bearer=token,
+        what="GET /repos/{repo}/issues/{number}/parent",
+    ).json()
+
+
 def parent_reference(payload: Any) -> str | None:
     if not isinstance(payload, dict):
         raise GitHubError(200, "an unreadable issue payload")
