@@ -6,8 +6,12 @@ import concurrent.futures
 
 import pytest
 
+from atc import actions
 from atc.flows import comment_recovery
+from atc.github import issues, reads
+from atc.github.client import GitHubError, GitHubRefused, GitHubUnavailable
 from atc.protocol import COMMENT_INTERPRET
+from atc.store import actions as outbox
 from tests.conftest import requires_db
 from tests.world import APP, CONTROL, REVIEW_ON, SHA, World, run
 
@@ -606,3 +610,116 @@ def test_unified_guard_refusal_reply(api, hold, reason, text):
     _send(api, event, payload, f"seam-refusal-{reason}-replay")
     world.run_actions()
     assert len(replies()) == 1
+
+
+def _eyes(api):
+    return [(r["path"], r["content"], r["app"]) for r in api.fake.reactions]
+
+
+def _action(api, kind: str):
+    with api.db.transaction() as conn:
+        return dict(
+            conn.execute(
+                "SELECT * FROM plane_actions WHERE kind = %s", (kind,)
+            ).fetchone()
+        )
+
+
+@pytest.mark.parametrize(
+    ("surface", "path"),
+    [
+        ("issue", "/repos/acme/app/issues/comments/1801/reactions"),
+        ("pr_conversation", "/repos/acme/app/issues/comments/1801/reactions"),
+        ("review_comment", "/repos/acme/app/pulls/comments/1801/reactions"),
+        ("review_body", None),
+    ],
+)
+def test_accepted_comment_gets_eyes_once(api, surface, path):
+    """2026-12-24: `@autop review` stayed unanswered for 2.5 minutes, so its
+    author read it as ignored."""
+    world = World(api, REVIEW_ON)
+    api.fake.permissions[(APP["full_name"], "bob")] = "write"
+    event, payload = _surface(api, 1801, "@autop status", surface)
+    _send(api, event, payload, f"eyes-{surface}")
+    _send(api, event, payload, f"eyes-{surface}-again")
+    world.run_actions()
+    assert _eyes(api) == ([(path, "eyes", "atc")] if path else [])
+    assert _request(api, 1801)["state"] == "succeeded"
+
+
+def test_eyes_run_before_an_older_backlog(api, monkeypatch):
+    world = World(api, REVIEW_ON)
+    api.fake.permissions[(APP["full_name"], "bob")] = "write"
+    monkeypatch.setattr(actions, "run_due", lambda *_a, **_k: 0)
+    with api.db.transaction() as conn:
+        outbox.plan(
+            conn,
+            world.workspace_id,
+            world.project,
+            "older",
+            [outbox.Planned("label", "older", APP["id"], 7, {"labels": ["x"]})],
+        )
+    event, payload = _surface(api, 1802, "@autop status", "issue")
+    _send(api, event, payload, "eyes-backlog")
+    claimed = [outbox.claim_due(api.db)[0].kind for _ in range(3)]
+    assert claimed == ["comment_ack", "label", "comment_advance"]
+
+
+@pytest.mark.parametrize("gate", ["read-only", "uncovered", "paused"])
+def test_no_eyes_when_no_work_can_start(api, monkeypatch, gate):
+    world = World(api, REVIEW_ON)
+    api.fake.permissions[(APP["full_name"], "bob")] = "write"
+    run_due = actions.run_due
+    monkeypatch.setattr(actions, "run_due", lambda *_a, **_k: 0)
+    event, payload = _surface(api, 1803, "@autop status", "issue")
+    _send(api, event, payload, f"eyes-{gate}")
+    if gate == "read-only":
+        api.fake.permissions[(APP["full_name"], "bob")] = "read"
+    elif gate == "uncovered":
+        api.db.execute(
+            "UPDATE app_installations SET status = 'suspended' WHERE app = 'coder'"
+        )
+    else:
+        api.db.execute(
+            "UPDATE projects SET status = 'paused' WHERE id = %s", (world.project,)
+        )
+    run_due(api.app.state.services)
+    assert _eyes(api) == []
+    assert _action(api, "comment_ack")["state"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("target", "error", "state"),
+    [
+        (issues, GitHubError(422, "reaction"), "done"),
+        (issues, GitHubRefused("reaction"), "failed"),
+        (issues, GitHubUnavailable(503, "reaction"), "pending"),
+        (reads, GitHubUnavailable(503, "permission"), "pending"),
+    ],
+    ids=["error", "refused", "unavailable", "permission-unknown"],
+)
+def test_failed_eyes_never_hold_the_request(api, monkeypatch, target, error, state):
+    """The reaction is cosmetic: the answer arrives whatever happens to it."""
+    World(api, REVIEW_ON)
+    api.fake.permissions[(APP["full_name"], "bob")] = "write"
+    run_due = actions.run_due
+    monkeypatch.setattr(actions, "run_due", lambda *_a, **_k: 0)
+    event, payload = _surface(api, 1804, "@autop status", "issue")
+    _send(api, event, payload, f"eyes-failure-{state}")
+
+    def fail(*_a, **_k):
+        raise error
+
+    if target is issues:
+        monkeypatch.setattr(issues, "add_reaction", fail)
+    else:
+        # Only the acknowledgement's own read fails, not the request's guard.
+        real = reads.has_write_access
+        calls = iter([fail])
+        monkeypatch.setattr(
+            reads, "has_write_access", lambda *a, **k: next(calls, real)(*a, **k)
+        )
+    run_due(api.app.state.services)
+    assert _eyes(api) == []
+    assert _action(api, "comment_ack")["state"] == state
+    assert _request(api, 1804)["state"] == "succeeded"

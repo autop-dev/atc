@@ -110,13 +110,18 @@ def _source_is_current(source: SourceIdentity, found: Mapping[str, Any]) -> bool
     )
 
 
+def covered(conn: Any, repo_id: int) -> bool:
+    """All three App installations cover the repository, so work can run."""
+    return all(
+        intake.covering_installation(conn, app, repo_id) is not None
+        for app in ("atc", "coder", "reviewer")
+    )
+
+
 def _project_policy(reads: Reads, number: int) -> str | None:
     project, repo_id = reads.project, reads.repo_id
     with reads.svc.database().transaction() as conn:
-        if any(
-            intake.covering_installation(conn, app, repo_id) is None
-            for app in ("atc", "coder", "reviewer")
-        ):
+        if not covered(conn, repo_id):
             return "target_ineligible"
         ws, project_id = project.workspace_id, project.id
         if incidents.held(conn, ws, project_id) or _target_record_hold(
