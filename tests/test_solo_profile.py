@@ -3,7 +3,7 @@ import threading
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import CheckViolation, InsufficientPrivilege
 
 from atc import app as app_module
 from atc.app import create_app
@@ -212,6 +212,64 @@ def test_solo_startup_retries_bootstrap_without_blocking(
 
     assert attempts == 2
     assert type(failure).__name__ in caplog.text
+
+
+def test_solo_loops_survive_unexpected_database_errors_and_close(
+    clean_env, db, monkeypatch, caplog
+):
+    action_ran = threading.Event()
+    sweep_recovered = threading.Event()
+    closed = threading.Event()
+    grace_calls = 0
+    sweep_calls = 0
+
+    def flaky_grace(_db, _lease_seconds):
+        nonlocal grace_calls
+        grace_calls += 1
+        if grace_calls == 1:
+            raise InsufficientPrivilege("not permitted")
+        return 0
+
+    def flaky_expire(_db, *, on_cancel):
+        nonlocal sweep_calls
+        sweep_calls += 1
+        if sweep_calls == 1:
+            raise CheckViolation("invalid lease")
+        sweep_recovered.set()
+        return 0
+
+    def run_actions(_services):
+        action_ran.set()
+        return 0
+
+    monkeypatch.setattr(app_module, "grant_restart_grace", flaky_grace)
+    monkeypatch.setattr(app_module, "expire_leases", flaky_expire)
+    monkeypatch.setattr(app_module.actions, "run_due", run_actions)
+    monkeypatch.setattr(app_module, "CONTACT_WAIT_SECONDS", 0)
+    monkeypatch.setattr(app_module, "SWEEP_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(app_module, "ACTIONS_INTERVAL_SECONDS", 0.01)
+
+    app = create_app(_solo(clean_env), db=db)
+    close_services = app.state.services.close
+
+    def observed_close():
+        try:
+            close_services()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(app.state.services, "close", observed_close)
+
+    with TestClient(app) as client:
+        assert action_ran.wait(2)
+        assert sweep_recovered.wait(2)
+        assert client.get("/readyz").status_code == 200
+
+    assert closed.is_set()
+    assert grace_calls >= 2
+    assert sweep_calls >= 2
+    assert "InsufficientPrivilege" in caplog.text
+    assert "CheckViolation" in caplog.text
 
 
 def test_solo_refuses_cloud_database_before_starting_mutations(

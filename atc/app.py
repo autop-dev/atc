@@ -22,7 +22,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 import httpx
 from fastapi import FastAPI, Request
@@ -82,6 +82,7 @@ def create_app(
 
     contact = _RunnerContact()
     solo_bootstrap_complete = threading.Event()
+    solo_mutations_ready = asyncio.Event()
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -89,10 +90,42 @@ def create_app(
         if services.db is not None:
             services.db.open()
             if settings.profile == "solo":
-                loops.append(
-                    asyncio.create_task(
-                        _run_solo_plane(services, contact, solo_bootstrap_complete)
-                    )
+                loops.extend(
+                    [
+                        asyncio.create_task(
+                            _run_solo_plane(
+                                services,
+                                solo_bootstrap_complete,
+                                solo_mutations_ready,
+                            )
+                        ),
+                        asyncio.create_task(
+                            _run_after_solo_bootstrap(
+                                solo_mutations_ready,
+                                lambda: _sweep_leases(
+                                    services.db,
+                                    contact,
+                                    services.settings.runner_lease_seconds,
+                                ),
+                            )
+                        ),
+                        asyncio.create_task(
+                            _run_after_solo_bootstrap(
+                                solo_mutations_ready, lambda: _run_actions(services)
+                            )
+                        ),
+                        asyncio.create_task(
+                            _run_after_solo_bootstrap(
+                                solo_mutations_ready, lambda: _run_timers(services)
+                            )
+                        ),
+                        asyncio.create_task(
+                            _run_after_solo_bootstrap(
+                                solo_mutations_ready,
+                                lambda: _run_webhook_recovery(services),
+                            )
+                        ),
+                    ]
                 )
             else:
                 await _restart_grace(services)
@@ -111,11 +144,18 @@ def create_app(
         try:
             yield
         finally:
-            for task in loops:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-            services.close()
+            try:
+                for task in loops:
+                    task.cancel()
+                for task in loops:
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception as exc:  # noqa: BLE001 — close every service
+                        log.warning("background loop stopped: %s", type(exc).__name__)
+            finally:
+                services.close()
 
     app = FastAPI(
         title="ATC",
@@ -272,7 +312,7 @@ async def _restart_grace(services: Services) -> None:
             services.db,
             services.settings.runner_lease_seconds,
         )
-    except StateStoreError as exc:
+    except Exception as exc:  # noqa: BLE001 — a grace failure must not stop loops
         log.warning("restart lease grace skipped: %s", type(exc).__name__)
         return
     if extended:
@@ -299,30 +339,23 @@ async def _ensure_solo_bootstrap(services: Services) -> None:
 
 async def _run_solo_plane(
     services: Services,
-    contact: _RunnerContact,
     bootstrap_complete: threading.Event,
+    mutations_ready: asyncio.Event,
 ) -> None:
     """Start Solo's database mutations only after its ownership seed succeeds."""
     await _ensure_solo_bootstrap(services)
     bootstrap_complete.set()
     await _restart_grace(services)
-    assert services.db is not None
-    loops = [
-        asyncio.create_task(
-            _sweep_leases(services.db, contact, services.settings.runner_lease_seconds)
-        ),
-        asyncio.create_task(_run_actions(services)),
-        asyncio.create_task(_run_timers(services)),
-        asyncio.create_task(_run_webhook_recovery(services)),
-    ]
-    try:
-        await asyncio.gather(*loops)
-    finally:
-        for task in loops:
-            task.cancel()
-        for task in loops:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+    mutations_ready.set()
+
+
+async def _run_after_solo_bootstrap(
+    mutations_ready: asyncio.Event,
+    run: Callable[[], Awaitable[None]],
+) -> None:
+    """Keep each Solo loop independent behind the successful bootstrap."""
+    await mutations_ready.wait()
+    await run()
 
 
 class _RunnerContact:
@@ -370,7 +403,7 @@ async def _sweep_leases(
                 extended = await asyncio.to_thread(
                     grant_restart_grace, db, lease_seconds
                 )
-            except StateStoreError as exc:
+            except Exception as exc:  # noqa: BLE001 — the sweep must keep retrying
                 log.warning("lease sweep skipped: %s", type(exc).__name__)
                 outage = True
                 continue
@@ -386,7 +419,7 @@ async def _sweep_leases(
             fenced = await asyncio.to_thread(
                 expire_leases, db, on_cancel=outcomes.cancel_hook
             )
-        except StateStoreError as exc:
+        except Exception as exc:  # noqa: BLE001 — the sweep must keep retrying
             log.warning("lease sweep skipped: %s", type(exc).__name__)
             outage = True
             continue
