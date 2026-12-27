@@ -25,9 +25,17 @@ INSTALLATION_PERMISSIONS = {
 }
 
 
+class SoloDatabaseMismatch(RuntimeError):
+    """The configured database already belongs to a non-Solo plane."""
+
+
 def ensure(svc: Services) -> None:
     """Ensure the fixed local ownership and App coverage records exist."""
     with svc.database().transaction() as conn:
+        if conn.execute(
+            "SELECT 1 FROM tenants WHERE id <> %s LIMIT 1", (TENANT_ID,)
+        ).fetchone():
+            raise SoloDatabaseMismatch("database contains a non-Solo tenant")
         conn.execute(
             """
             INSERT INTO tenants (id, github_user_id, login, name)

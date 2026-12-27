@@ -3,6 +3,7 @@ import threading
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.errors import InsufficientPrivilege
 
 from atc import app as app_module
 from atc.app import create_app
@@ -14,7 +15,9 @@ from atc.solo.apps import LOCAL_CODER_BOT_USER_ID, LocalApps
 from atc.solo.bootstrap import (
     INSTALLATION_IDS,
     INSTALLATION_PERMISSIONS,
+    TENANT_ID,
     WORKSPACE_ID,
+    SoloDatabaseMismatch,
     ensure,
 )
 from atc.solo.client import ForgeUnsupported, LocalForge
@@ -171,7 +174,14 @@ def test_bootstrap_is_idempotent(clean_env, db):
     services.releases.close()
 
 
-def test_solo_startup_retries_bootstrap_without_blocking(clean_env, db, monkeypatch):
+@pytest.mark.parametrize(
+    "failure",
+    [StoreUnavailable("still starting"), InsufficientPrivilege("not permitted")],
+    ids=("store-error", "psycopg-error"),
+)
+def test_solo_startup_retries_bootstrap_without_blocking(
+    clean_env, db, monkeypatch, caplog, failure
+):
     first_started = threading.Event()
     release_first = threading.Event()
     seeded = threading.Event()
@@ -183,7 +193,7 @@ def test_solo_startup_retries_bootstrap_without_blocking(clean_env, db, monkeypa
         if attempts == 1:
             first_started.set()
             assert release_first.wait(2)
-            raise StoreUnavailable("still starting")
+            raise failure
         seeded.set()
 
     monkeypatch.setattr("atc.solo.bootstrap.ensure", flaky_ensure)
@@ -192,10 +202,60 @@ def test_solo_startup_retries_bootstrap_without_blocking(clean_env, db, monkeypa
     with TestClient(create_app(_solo(clean_env), db=db)) as client:
         assert first_started.wait(2)
         assert client.get("/healthz").status_code == 200
+        assert client.get("/readyz").json() == {
+            "status": "not_ready",
+            "reason": "solo bootstrap incomplete",
+        }
         release_first.set()
         assert seeded.wait(2)
+        assert client.get("/readyz").status_code == 200
 
     assert attempts == 2
+    assert type(failure).__name__ in caplog.text
+
+
+def test_solo_refuses_cloud_database_before_starting_mutations(
+    clean_env, db, monkeypatch
+):
+    cloud_tenant_id = "00000000-0000-4000-8000-000000000999"
+    db.execute(
+        "INSERT INTO tenants (id, github_user_id, login, name) "
+        "VALUES (%s, 999, 'cloud-owner', 'Cloud owner')",
+        (cloud_tenant_id,),
+    )
+    attempted = threading.Event()
+    mutated = threading.Event()
+
+    def observed_ensure(services):
+        try:
+            ensure(services)
+        finally:
+            attempted.set()
+
+    def mutation_attempted(*_args, **_kwargs):
+        mutated.set()
+
+    monkeypatch.setattr("atc.solo.bootstrap.ensure", observed_ensure)
+    monkeypatch.setattr(app_module, "_restart_grace", mutation_attempted)
+    monkeypatch.setattr(app_module.actions, "run_due", mutation_attempted)
+    monkeypatch.setattr(app_module.webhook_recovery, "run_once", mutation_attempted)
+    monkeypatch.setattr(app_module, "SOLO_BOOTSTRAP_RETRY_SECONDS", 0.01)
+
+    with TestClient(create_app(_solo(clean_env), db=db)) as client:
+        assert attempted.wait(2)
+        assert client.get("/readyz").json() == {
+            "status": "not_ready",
+            "reason": "solo bootstrap incomplete",
+        }
+        assert not mutated.wait(0.05)
+        with db.transaction() as conn:
+            tenant_ids = [
+                str(row["id"]) for row in conn.execute("SELECT id FROM tenants")
+            ]
+        assert tenant_ids == [cloud_tenant_id]
+        assert TENANT_ID not in tenant_ids
+        with pytest.raises(SoloDatabaseMismatch):
+            ensure(client.app.state.services)
 
 
 def test_unknown_profile_is_a_setting_error(clean_env):

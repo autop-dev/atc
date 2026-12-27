@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 
@@ -80,6 +81,7 @@ def create_app(
     settings = services.settings
 
     contact = _RunnerContact()
+    solo_bootstrap_complete = threading.Event()
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -87,18 +89,25 @@ def create_app(
         if services.db is not None:
             services.db.open()
             if settings.profile == "solo":
-                loops.append(asyncio.create_task(_ensure_solo_bootstrap(services)))
-            await _restart_grace(services)
-            loops.append(
-                asyncio.create_task(
-                    _sweep_leases(
-                        services.db, contact, services.settings.runner_lease_seconds
+                loops.append(
+                    asyncio.create_task(
+                        _run_solo_plane(services, contact, solo_bootstrap_complete)
                     )
                 )
-            )
-            loops.append(asyncio.create_task(_run_actions(services)))
-            loops.append(asyncio.create_task(_run_timers(services)))
-            loops.append(asyncio.create_task(_run_webhook_recovery(services)))
+            else:
+                await _restart_grace(services)
+                loops.append(
+                    asyncio.create_task(
+                        _sweep_leases(
+                            services.db,
+                            contact,
+                            services.settings.runner_lease_seconds,
+                        )
+                    )
+                )
+                loops.append(asyncio.create_task(_run_actions(services)))
+                loops.append(asyncio.create_task(_run_timers(services)))
+                loops.append(asyncio.create_task(_run_webhook_recovery(services)))
         try:
             yield
         finally:
@@ -220,6 +229,11 @@ def create_app(
                 {"status": "not_ready", "reason": "database not configured"},
                 status_code=503,
             )
+        if settings.profile == "solo" and not solo_bootstrap_complete.is_set():
+            return JSONResponse(
+                {"status": "not_ready", "reason": "solo bootstrap incomplete"},
+                status_code=503,
+            )
         try:
             services.db.readiness()
         except SchemaMismatch:
@@ -275,12 +289,40 @@ async def _ensure_solo_bootstrap(services: Services) -> None:
     while True:
         try:
             await asyncio.to_thread(ensure, services)
-        except StateStoreError as exc:
+        except Exception as exc:  # noqa: BLE001 — startup must remain retryable
             log.warning("Solo bootstrap deferred: %s", type(exc).__name__)
             await asyncio.sleep(SOLO_BOOTSTRAP_RETRY_SECONDS)
             continue
         log.info("Solo bootstrap complete")
         return
+
+
+async def _run_solo_plane(
+    services: Services,
+    contact: _RunnerContact,
+    bootstrap_complete: threading.Event,
+) -> None:
+    """Start Solo's database mutations only after its ownership seed succeeds."""
+    await _ensure_solo_bootstrap(services)
+    bootstrap_complete.set()
+    await _restart_grace(services)
+    assert services.db is not None
+    loops = [
+        asyncio.create_task(
+            _sweep_leases(services.db, contact, services.settings.runner_lease_seconds)
+        ),
+        asyncio.create_task(_run_actions(services)),
+        asyncio.create_task(_run_timers(services)),
+        asyncio.create_task(_run_webhook_recovery(services)),
+    ]
+    try:
+        await asyncio.gather(*loops)
+    finally:
+        for task in loops:
+            task.cancel()
+        for task in loops:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 class _RunnerContact:
