@@ -161,7 +161,7 @@ _TENANT_TABLES = (
     "escalations, policy_holds, reservations, job_events, locks, leases, attempts, "
     "jobs, runner_capabilities, runner_credentials, runners, project_repos, "
     "projects, workspace_orgs, webhook_redeliveries, webhook_deliveries, "
-    "installation_repos, "
+    "forge_labels, forge_items, forge_repos, installation_repos, "
     "github_repos, app_installations, github_accounts, sessions, oauth_states, "
     "workspace_viewers, workspaces, tenants, waitlist, plane_facts, runner_load_samples"
 )
