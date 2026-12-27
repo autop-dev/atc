@@ -85,6 +85,10 @@ def create_app(
         loops: list[asyncio.Task] = []
         if services.db is not None:
             services.db.open()
+            if settings.profile == "solo":
+                from atc.solo.bootstrap import ensure
+
+                ensure(services)
             await _restart_grace(services)
             loops.append(
                 asyncio.create_task(

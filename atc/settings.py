@@ -54,6 +54,13 @@ _DEFAULT_SLUGS = {
     "reviewer": "autop-reviewer",
 }
 
+_APP_SETTING_SUFFIXES = (
+    "APP_ID",
+    "APP_SLUG",
+    "PRIVATE_KEY_PATH",
+    "WEBHOOK_SECRET",
+)
+
 
 # GitHub's login rule: 1-39 alphanumerics or single inner hyphens.
 _GITHUB_LOGIN = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$")
@@ -100,6 +107,31 @@ def boundary_violations(env: Mapping[str, str]) -> list[str]:
     """Return the names (never the values) of forbidden variables in `env`."""
     names = {k for k in env if k in FORBIDDEN_ENV_KEYS}
     names |= {k for k in env if k.startswith(FORBIDDEN_ENV_PREFIXES)}
+    return sorted(names)
+
+
+def _profile(env: Mapping[str, str]) -> str:
+    profile = env.get("ATC_PROFILE", "cloud")
+    if profile not in {"cloud", "solo"}:
+        raise SettingError(
+            "ATC_PROFILE must be one of: cloud, solo",
+            "ATC_PROFILE",
+        )
+    return profile
+
+
+def _solo_github_settings(env: Mapping[str, str]) -> list[str]:
+    names = {
+        f"{prefix}{suffix}"
+        for prefix in APP_ENV_PREFIXES.values()
+        for suffix in _APP_SETTING_SUFFIXES
+        if f"{prefix}{suffix}" in env
+    }
+    names |= {
+        name
+        for name in ("ATC_CODER_BOT_USER_ID", "ATC_CLIENT_ID", "ATC_CLIENT_SECRET")
+        if name in env
+    }
     return sorted(names)
 
 
@@ -184,6 +216,8 @@ class Settings:
     public_url: str
     web_origin: str
     session_secret: str | None
+    profile: str = "cloud"
+    solo_user: str = "local"
     event_retention_days: int = 90
     runner_claim_wait_seconds: int = 30
     runner_lease_seconds: int = 60
@@ -219,6 +253,12 @@ class Settings:
                 "refusing to start: forbidden credential variables present: "
                 + ", ".join(violations)
             )
+        profile = _profile(env)
+        if profile == "solo" and (mixed := _solo_github_settings(env)):
+            raise BoundaryViolation(
+                "refusing to start Solo with GitHub settings present: "
+                + ", ".join(mixed)
+            )
         public_url = env.get("ATC_PUBLIC_URL", "http://127.0.0.1:8000").rstrip("/")
         web_origin = env.get("ATC_WEB_ORIGIN", "http://127.0.0.1:5173").rstrip("/")
         return cls(
@@ -226,6 +266,8 @@ class Settings:
             public_url=public_url,
             web_origin=web_origin,
             session_secret=env.get("ATC_SESSION_SECRET") or None,
+            profile=profile,
+            solo_user=env.get("ATC_SOLO_USER") or "local",
             event_retention_days=_int(env, "ATC_EVENT_RETENTION_DAYS", 90, minimum=1),
             runner_claim_wait_seconds=_int(
                 env, "ATC_RUNNER_CLAIM_WAIT_SECONDS", 30, minimum=1
@@ -265,6 +307,7 @@ class Settings:
             f"Settings(public_url={self.public_url!r}, web_origin={self.web_origin!r}, "
             f"database={'set' if self.database_url else 'unset'}, "
             f"session_secret={'set' if self.session_secret else 'unset'}, "
+            f"profile={self.profile!r}, "
             f"apps={sorted(self.apps)}, "
             f"signup={'open' if self.signup_allowlist is None else 'allowlist'}, "
             f"oauth={'set' if self.oauth_client_secret else 'unset'})"

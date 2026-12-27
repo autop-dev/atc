@@ -1,0 +1,79 @@
+"""Idempotent platform identity bootstrap for a Solo plane."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from atc.services import Services
+
+TENANT_ID = "00000000-0000-4000-8000-000000000105"
+WORKSPACE_ID = "00000000-0000-4000-8000-000000000106"
+LOCAL_USER_ID = -105
+LOCAL_ACCOUNT_ID = -105
+INSTALLATION_IDS = {"atc": -1051, "coder": -1052, "reviewer": -1053}
+
+
+def ensure(svc: Services) -> None:
+    """Ensure the fixed local ownership and App coverage records exist."""
+    with svc.database().transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO tenants (id, github_user_id, login, name)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                github_user_id = EXCLUDED.github_user_id,
+                login = EXCLUDED.login,
+                name = EXCLUDED.name,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (TENANT_ID, LOCAL_USER_ID, svc.settings.solo_user, "Solo operator"),
+        )
+        conn.execute(
+            """
+            INSERT INTO workspaces (id, tenant_id, name, is_default)
+            VALUES (%s, %s, %s, TRUE)
+            ON CONFLICT (id) DO UPDATE SET
+                tenant_id = EXCLUDED.tenant_id,
+                name = EXCLUDED.name,
+                is_default = TRUE,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (WORKSPACE_ID, TENANT_ID, "Solo"),
+        )
+        conn.execute(
+            """
+            INSERT INTO github_accounts (id, login, type)
+            VALUES (%s, 'local', 'Organization')
+            ON CONFLICT (id) DO UPDATE SET
+                login = EXCLUDED.login,
+                type = EXCLUDED.type,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (LOCAL_ACCOUNT_ID,),
+        )
+        for app, installation_id in INSTALLATION_IDS.items():
+            conn.execute(
+                """
+                INSERT INTO app_installations
+                    (installation_id, app, account_id, repository_selection, status)
+                VALUES (%s, %s, %s, 'all', 'active')
+                ON CONFLICT (installation_id) DO UPDATE SET
+                    app = EXCLUDED.app,
+                    account_id = EXCLUDED.account_id,
+                    repository_selection = 'all',
+                    status = 'active',
+                    status_reason = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (installation_id, app, LOCAL_ACCOUNT_ID),
+            )
+        conn.execute(
+            """
+            INSERT INTO workspace_orgs (workspace_id, account_id, role)
+            VALUES (%s, %s, 'admin')
+            ON CONFLICT (workspace_id, account_id) DO UPDATE SET
+                role = 'admin', verified_at = CURRENT_TIMESTAMP
+            """,
+            (WORKSPACE_ID, LOCAL_ACCOUNT_ID),
+        )
