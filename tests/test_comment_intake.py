@@ -135,12 +135,30 @@ def test_unified_surfaces(world, api, surface, stored_surface, target_kind):
         "explain",
     )
     assert len(request["source_digest"]) == 64
-    (action,) = _actions(api)
-    assert action["kind"] == "comment_advance"
-    assert action["payload"] == {
+    planned = {action["kind"]: action for action in _actions(api)}
+    ack_kind = {"issue_comment": "issue", "review_comment": "review"}.get(
+        stored_surface
+    )
+    # GitHub's REST API has no reactions on a review body.
+    assert set(planned) == {"comment_advance"} | (
+        {"comment_ack"} if ack_kind else set()
+    )
+    assert planned["comment_advance"]["payload"] == {
         "request_id": str(request["id"]),
         "revision": 1,
     }
+    if ack_kind:
+        assert planned["comment_ack"]["payload"] == {
+            "comment_id": request["source_id"],
+            "comment_kind": ack_kind,
+            "content": "eyes",
+            "author": "bob",
+        }
+        # A failed reaction can never hold or skip the request's work.
+        assert (
+            planned["comment_ack"]["group_key"]
+            != planned["comment_advance"]["group_key"]
+        )
     assert _jobs(api) == []
 
 
@@ -288,8 +306,9 @@ def test_unified_mixed_handle_scan_boundaries(world, api, body, mixed):
     (request,) = _requests(api)
     assert request["state"] == ("needs_clarification" if mixed else "received")
     assert request["reason"] == (comment_intake.MIXED_HANDLES if mixed else None)
-    (action,) = _actions(api)
-    assert action["kind"] == ("comment_once" if mixed else "comment_advance")
+    assert sorted(action["kind"] for action in _actions(api)) == (
+        ["comment_once"] if mixed else ["comment_ack", "comment_advance"]
+    )
     assert _jobs(api) == []
 
 

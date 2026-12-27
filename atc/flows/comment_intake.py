@@ -355,6 +355,32 @@ def active_invocation(d: Any) -> Invocation | None:
     )
 
 
+def acknowledgement(
+    invocation: Invocation, request_id: str, repo_id: int
+) -> outbox.Planned | None:
+    """The immediate `eyes` on an accepted comment, before any slow guard read.
+
+    None for a review body: GitHub's REST API has no reactions on those.
+    """
+    kind = {"issue_comment": "issue", "review_comment": "review"}.get(
+        invocation.surface
+    )
+    if kind is None:
+        return None
+    return outbox.Planned(
+        outbox.COMMENT_ACK,
+        f"comment-ack:{request_id}",
+        repo_id=repo_id,
+        number=invocation.number,
+        payload={
+            "comment_id": invocation.source_id,
+            "comment_kind": kind,
+            "content": "eyes",
+            "author": invocation.author,
+        },
+    )
+
+
 def consume(w: Any, d: Any, invocation: Invocation | None = None) -> bool:
     """Consume a match and stage request plus advancement in one transaction."""
     invocation = invocation or active_invocation(d)
@@ -434,6 +460,13 @@ def consume(w: Any, d: Any, invocation: Invocation | None = None) -> bool:
                 number=invocation.number,
                 payload={"request_id": request_id, "revision": revision},
             )
+            ack = acknowledgement(invocation, request_id, w.repo_id)
+            if ack is not None:
+                # Its own group: a failed or retried reaction must never hold
+                # or skip the request's work.
+                outbox.plan(
+                    conn, w.project.workspace_id, w.project.id, ack.dedup, [ack]
+                )
         outbox.plan(
             conn,
             w.project.workspace_id,
