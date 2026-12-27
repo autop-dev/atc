@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from psycopg.types.json import Jsonb
+
 if TYPE_CHECKING:
     from atc.services import Services
 
@@ -12,6 +14,15 @@ WORKSPACE_ID = "00000000-0000-4000-8000-000000000106"
 LOCAL_USER_ID = -105
 LOCAL_ACCOUNT_ID = -105
 INSTALLATION_IDS = {"atc": -1051, "coder": -1052, "reviewer": -1053}
+INSTALLATION_PERMISSIONS = {
+    "atc": {
+        "actions": "write",
+        "administration": "write",
+        "statuses": "write",
+    },
+    "coder": {},
+    "reviewer": {},
+}
 
 
 def ensure(svc: Services) -> None:
@@ -35,7 +46,6 @@ def ensure(svc: Services) -> None:
             VALUES (%s, %s, %s, TRUE)
             ON CONFLICT (id) DO UPDATE SET
                 tenant_id = EXCLUDED.tenant_id,
-                name = EXCLUDED.name,
                 is_default = TRUE,
                 updated_at = CURRENT_TIMESTAMP
             """,
@@ -56,17 +66,24 @@ def ensure(svc: Services) -> None:
             conn.execute(
                 """
                 INSERT INTO app_installations
-                    (installation_id, app, account_id, repository_selection, status)
-                VALUES (%s, %s, %s, 'all', 'active')
+                    (installation_id, app, account_id, repository_selection, status,
+                     permissions)
+                VALUES (%s, %s, %s, 'all', 'active', %s)
                 ON CONFLICT (installation_id) DO UPDATE SET
                     app = EXCLUDED.app,
                     account_id = EXCLUDED.account_id,
                     repository_selection = 'all',
                     status = 'active',
                     status_reason = NULL,
+                    permissions = EXCLUDED.permissions,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (installation_id, app, LOCAL_ACCOUNT_ID),
+                (
+                    installation_id,
+                    app,
+                    LOCAL_ACCOUNT_ID,
+                    Jsonb(INSTALLATION_PERMISSIONS[app]),
+                ),
             )
         conn.execute(
             """

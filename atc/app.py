@@ -77,6 +77,7 @@ def create_app(
     services = Services.build(
         settings, db=db, github_transport=github_transport, private_keys=private_keys
     )
+    settings = services.settings
 
     contact = _RunnerContact()
 
@@ -86,9 +87,7 @@ def create_app(
         if services.db is not None:
             services.db.open()
             if settings.profile == "solo":
-                from atc.solo.bootstrap import ensure
-
-                ensure(services)
+                loops.append(asyncio.create_task(_ensure_solo_bootstrap(services)))
             await _restart_grace(services)
             loops.append(
                 asyncio.create_task(
@@ -264,6 +263,24 @@ async def _restart_grace(services: Services) -> None:
         return
     if extended:
         log.info("restart grace: extended %d live lease(s)", extended)
+
+
+SOLO_BOOTSTRAP_RETRY_SECONDS = 5
+
+
+async def _ensure_solo_bootstrap(services: Services) -> None:
+    """Seed Solo identities once PostgreSQL is ready without delaying health."""
+    from atc.solo.bootstrap import ensure
+
+    while True:
+        try:
+            await asyncio.to_thread(ensure, services)
+        except StateStoreError as exc:
+            log.warning("Solo bootstrap deferred: %s", type(exc).__name__)
+            await asyncio.sleep(SOLO_BOOTSTRAP_RETRY_SECONDS)
+            continue
+        log.info("Solo bootstrap complete")
+        return
 
 
 class _RunnerContact:

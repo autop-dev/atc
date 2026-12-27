@@ -15,7 +15,7 @@ from atc.db import Database, StoreUnavailable
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient
 from atc.runner_releases import RunnerReleases
-from atc.settings import Settings
+from atc.settings import AppSettings, Settings
 from atc.solo.apps import LocalApps
 from atc.solo.client import LocalForge
 from atc.store import IdentityStore
@@ -45,6 +45,21 @@ class Services:
                 raise ValueError("Solo services do not accept GitHub test injections")
             client = LocalForge(db)
             apps = LocalApps(settings)
+            mirrored_apps = {}
+            for name in apps.names():
+                app = apps[name]
+                mirrored_apps[name] = AppSettings(
+                    name=app.name,
+                    app_id=app.app_id,
+                    slug=app.slug,
+                    private_key_path="",
+                    webhook_secret=app.webhook_secret,
+                    bot_user_id=app.bot_user_id,
+                )
+            settings = dataclasses.replace(
+                settings,
+                apps=mirrored_apps,
+            )
         else:
             client = GitHubClient(
                 api_url=settings.github_api_url,

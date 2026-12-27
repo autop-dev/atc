@@ -1,12 +1,24 @@
+import threading
+
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from atc import app as app_module
+from atc.app import create_app
+from atc.db import StoreUnavailable
 from atc.github.client import GitHubClient
 from atc.services import Services
 from atc.settings import BoundaryViolation, SettingError, Settings
-from atc.solo.apps import LocalApps
-from atc.solo.bootstrap import INSTALLATION_IDS, ensure
+from atc.solo.apps import LOCAL_CODER_BOT_USER_ID, LocalApps
+from atc.solo.bootstrap import (
+    INSTALLATION_IDS,
+    INSTALLATION_PERMISSIONS,
+    WORKSPACE_ID,
+    ensure,
+)
 from atc.solo.client import ForgeUnsupported, LocalForge
+from atc.store import WorkspaceStore
 
 
 def _solo(clean_env, **extra):
@@ -73,6 +85,9 @@ def test_solo_services_use_local_forge_and_apps(clean_env, db):
         token = app.installation_token(INSTALLATION_IDS[name])
         assert token.token == f"solo-local-{name}"
         assert token.installation_id == INSTALLATION_IDS[name]
+    coder = services.settings.apps["coder"]
+    assert coder.slug == "autop-coder"
+    assert coder.bot_user_id == LOCAL_CODER_BOT_USER_ID
 
     with pytest.raises(ValueError, match="do not accept GitHub"):
         Services.build(
@@ -112,6 +127,7 @@ def test_raw_request_is_refused_and_named(method):
 def test_bootstrap_is_idempotent(clean_env, db):
     services = Services.build(_solo(clean_env), db=db)
     ensure(services)
+    WorkspaceStore(db, WORKSPACE_ID).rename("My Solo workspace")
     ensure(services)
 
     with db.transaction() as conn:
@@ -127,8 +143,10 @@ def test_bootstrap_is_idempotent(clean_env, db):
         tenant = conn.execute("SELECT login FROM tenants").fetchone()
         account = conn.execute("SELECT login, type FROM github_accounts").fetchone()
         ownership = conn.execute("SELECT role FROM workspace_orgs").fetchone()
+        workspace = conn.execute("SELECT name FROM workspaces").fetchone()
         installations = conn.execute(
-            "SELECT app, repository_selection, status FROM app_installations ORDER BY app"
+            "SELECT app, repository_selection, status, permissions "
+            "FROM app_installations ORDER BY app"
         ).fetchall()
 
     assert counts == {
@@ -138,13 +156,46 @@ def test_bootstrap_is_idempotent(clean_env, db):
         "workspace_orgs": 1,
     }
     assert tenant == {"login": "operator"}
+    assert workspace == {"name": "My Solo workspace"}
     assert account == {"login": "local", "type": "Organization"}
     assert ownership == {"role": "admin"}
     assert installations == [
-        {"app": app, "repository_selection": "all", "status": "active"}
+        {
+            "app": app,
+            "repository_selection": "all",
+            "status": "active",
+            "permissions": INSTALLATION_PERMISSIONS[app],
+        }
         for app in ("atc", "coder", "reviewer")
     ]
     services.releases.close()
+
+
+def test_solo_startup_retries_bootstrap_without_blocking(clean_env, db, monkeypatch):
+    first_started = threading.Event()
+    release_first = threading.Event()
+    seeded = threading.Event()
+    attempts = 0
+
+    def flaky_ensure(_services):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            first_started.set()
+            assert release_first.wait(2)
+            raise StoreUnavailable("still starting")
+        seeded.set()
+
+    monkeypatch.setattr("atc.solo.bootstrap.ensure", flaky_ensure)
+    monkeypatch.setattr(app_module, "SOLO_BOOTSTRAP_RETRY_SECONDS", 0.01)
+
+    with TestClient(create_app(_solo(clean_env), db=db)) as client:
+        assert first_started.wait(2)
+        assert client.get("/healthz").status_code == 200
+        release_first.set()
+        assert seeded.wait(2)
+
+    assert attempts == 2
 
 
 def test_unknown_profile_is_a_setting_error(clean_env):

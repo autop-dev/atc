@@ -14,6 +14,7 @@ _SLUGS = {
     "coder": "autop-coder",
     "reviewer": "autop-reviewer",
 }
+LOCAL_CODER_BOT_USER_ID = 105
 
 
 @dataclasses.dataclass(frozen=True)
@@ -22,6 +23,7 @@ class LocalApp:
     slug: str
     app_id: str
     token: str
+    bot_user_id: int | None = None
     webhook_secret: str = ""
 
     def jwt(self) -> str:
@@ -57,7 +59,13 @@ class LocalApps:
 
     def __init__(self, settings: Settings):
         self._apps = {
-            name: LocalApp(name, slug, f"solo-{name}", f"solo-local-{name}")
+            name: LocalApp(
+                name,
+                slug,
+                f"solo-{name}",
+                f"solo-local-{name}",
+                LOCAL_CODER_BOT_USER_ID if name == "coder" else None,
+            )
             for name, slug in _SLUGS.items()
         }
 
