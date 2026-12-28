@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import posixpath
+import re
+
 import httpx
 
 from atc.github.client import GitHubError
 from atc.solo import gitread
 from atc.solo.ops import op
+
+_SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 
 
 def _directory(forge, repo: str) -> str:
@@ -24,13 +29,75 @@ def _directory(forge, repo: str) -> str:
     return str(row["git_dir"])
 
 
-def _branch_sha(forge, repo: str, branch: str) -> str:
-    gitread.validate(branch)
+def _resolve_commit(directory: str, ref: str) -> str:
+    gitread.validate(ref)
+    candidate = ref if _SHA.fullmatch(ref) else f"refs/heads/{ref}"
     return (
-        gitread.run(_directory(forge, repo), "rev-parse", f"refs/heads/{branch}")
-        .decode()
-        .strip()
+        gitread.run(directory, "rev-parse", f"{candidate}^{{commit}}").decode().strip()
     )
+
+
+def _branch_sha(forge, repo: str, branch: str) -> str:
+    return _resolve_commit(_directory(forge, repo), branch)
+
+
+def _tree_entry(raw: bytes, name: str, hash_bytes: int) -> tuple[bytes, str] | None:
+    wanted = name.encode("utf-8", errors="surrogateescape")
+    offset = 0
+    while offset < len(raw):
+        space = raw.index(b" ", offset)
+        nul = raw.index(b"\0", space + 1)
+        end = nul + 1 + hash_bytes
+        if raw[space + 1 : nul] == wanted:
+            return raw[offset:space], raw[nul + 1 : end].hex()
+        offset = end
+    return None
+
+
+def _blob_sha(directory: str, ref: str, path: str) -> str | None:
+    root = _resolve_commit(directory, ref)
+    hash_bytes = len(root) // 2
+    current = path
+    for _ in range(40):
+        parts = current.split("/")
+        tree = root
+        parents: list[str] = []
+        for index, part in enumerate(parts):
+            entry = _tree_entry(
+                gitread.run(directory, "cat-file", "tree", tree), part, hash_bytes
+            )
+            if entry is None:
+                return None
+            mode, object_sha = entry
+            if mode == b"120000":
+                target = gitread.run(directory, "cat-file", "blob", object_sha).decode(
+                    "utf-8", errors="surrogateescape"
+                )
+                if target.startswith("/"):
+                    return None
+                resolved = posixpath.normpath(
+                    posixpath.join("/".join(parents), target, *parts[index + 1 :])
+                )
+                if resolved in {".", ".."} or resolved.startswith("../"):
+                    return None
+                current = resolved
+                break
+            if index == len(parts) - 1:
+                return object_sha if mode in {b"100644", b"100755"} else None
+            if mode != b"40000":
+                return None
+            tree = object_sha
+            parents.append(part)
+        else:
+            return None
+    return None
+
+
+def _read_blob(directory: str, ref: str, path: str, cap: int | None = None):
+    object_sha = _blob_sha(directory, ref, path)
+    if object_sha is None:
+        return None
+    return gitread.run(directory, "cat-file", "blob", object_sha, cap=cap)
 
 
 @op("queries.repo_file")
@@ -49,11 +116,13 @@ def repo_file(
     gitread.validate(ref)
     gitread.validate(path)
     try:
-        body = gitread.run(_directory(forge, repo), "cat-file", "blob", f"{ref}:{path}")
+        body = _read_blob(_directory(forge, repo), ref, path)
     except GitHubError as exc:
         if exc.status == 404:
             return None
         raise
+    if body is None:
+        return None
     return body.decode("utf-8", errors="replace")
 
 
@@ -74,9 +143,7 @@ def repo_bytes(
     gitread.validate(ref)
     gitread.validate(path)
     try:
-        return gitread.run(
-            _directory(forge, repo), "cat-file", "blob", f"{ref}:{path}", cap=cap
-        )
+        return _read_blob(_directory(forge, repo), ref, path, cap=cap)
     except GitHubError as exc:
         if exc.status == 404:
             return None
@@ -172,6 +239,8 @@ def compare(forge, client, token: str, repo: str, base: str, head: str) -> dict:
     gitread.validate(base)
     gitread.validate(head)
     directory = _directory(forge, repo)
+    base = _resolve_commit(directory, base)
+    head = _resolve_commit(directory, head)
     merge_base = _decode(gitread.run(directory, "merge-base", base, head)).strip()
     counts = _decode(
         gitread.run(

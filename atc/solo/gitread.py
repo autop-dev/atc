@@ -19,14 +19,15 @@ _SUBCOMMANDS = {
 }
 COMMIT_FORMAT = "%H%x00%P%x00%aI%x00%cI%x00%B"
 _FIXED_ARGUMENTS = {
-    "cat-file": {"blob"},
+    "cat-file": {"blob", "tree"},
     "diff": {"-z", "--name-status", "--numstat"},
     "rev-list": {"--count", "--left-right", "--reverse"},
     "show": {"-s", f"--format={COMMIT_FORMAT}"},
 }
 _NOT_FOUND = re.compile(
-    rb"unknown (?:object|revision)|not a valid object|bad object|"
-    rb"does not exist in|needed a single revision",
+    rb"unknown (?:object|revision)|not a valid object|invalid object name|"
+    rb"bad object|bad file|does not exist in|exists on disk, but not in|"
+    rb"needed a single revision",
     re.IGNORECASE,
 )
 
@@ -47,7 +48,7 @@ def validate(value: str) -> None:
 def _validate_argument(subcommand: str, index: int, value: str) -> None:
     if value in _FIXED_ARGUMENTS.get(subcommand, set()):
         return
-    if subcommand == "cat-file" and index == 2:
+    if subcommand == "cat-file" and index == 2 and ":" in value:
         ref, separator, path = value.partition(":")
         if not separator or ":" in path:
             raise GitHubRefused("local git read argument")
@@ -81,8 +82,10 @@ def run(git_dir: str, *args: str, cap: int | None = None) -> bytes:
             env={
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_NO_LAZY_FETCH": "1",
                 "GIT_TERMINAL_PROMPT": "0",
             },
+            cwd=git_dir,
             capture_output=True,
             timeout=20,
             check=False,
@@ -90,6 +93,8 @@ def run(git_dir: str, *args: str, cap: int | None = None) -> bytes:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitHubUnavailable(0, f"local git {args[0]}") from exc
     if result.returncode:
+        if args[0] == "merge-base" and result.returncode == 1:
+            raise GitHubError(404, "local git merge-base")
         error = GitHubError if _NOT_FOUND.search(result.stderr) else GitHubUnavailable
         raise error(404 if error is GitHubError else 0, f"local git {args[0]}")
     return result.stdout if cap is None else result.stdout[: cap + 1]

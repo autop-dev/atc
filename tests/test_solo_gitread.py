@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from atc.github.client import GitHubRefused, GitHubUnavailable
+from atc.github.client import GitHubError, GitHubRefused, GitHubUnavailable
 from atc.solo import gitread
 
 
@@ -54,6 +54,39 @@ def test_runs_without_user_or_system_config(tmp_path, monkeypatch):
     assert seen["kwargs"]["env"] == {
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_NO_LAZY_FETCH": "1",
         "GIT_TERMINAL_PROMPT": "0",
     }
+    assert seen["kwargs"]["cwd"] == str(tmp_path)
     assert seen["kwargs"]["timeout"] == 20
+
+
+@pytest.mark.parametrize(
+    ("args", "stderr", "returncode"),
+    [
+        (("cat-file", "blob", "deadbeef"), b"fatal: bad file\n", 128),
+        (
+            ("cat-file", "blob", "deadbeef"),
+            b"fatal: path 'README.md' exists on disk, but not in 'main'\n",
+            128,
+        ),
+        (
+            ("rev-parse", "refs/heads/missing"),
+            b"fatal: ambiguous argument: unknown revision or path\n",
+            128,
+        ),
+        (("merge-base", "a", "b"), b"", 1),
+    ],
+)
+def test_permanent_git_misses_are_not_outages(
+    tmp_path, monkeypatch, args, stderr, returncode
+):
+    def completed(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, returncode, stdout=b"", stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", completed)
+
+    with pytest.raises(GitHubError) as missing:
+        gitread.run(str(tmp_path), *args)
+    assert type(missing.value) is GitHubError
+    assert missing.value.status == 404

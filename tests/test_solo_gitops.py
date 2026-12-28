@@ -53,7 +53,12 @@ def local_repo(tmp_path):
     _git(repo, "config", "user.name", "Solo Author")
     _git(repo, "config", "user.email", "solo@example.test")
     (repo / "README.md").write_text("root\n", encoding="utf-8")
-    _git(repo, "add", "README.md")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "note.txt").write_text("note\n", encoding="utf-8")
+    (repo / "readme-link").symlink_to("README.md")
+    (tmp_path / "outside").write_text("outside\n", encoding="utf-8")
+    (repo / "outside-link").symlink_to("../outside")
+    _git(repo, "add", "README.md", "docs", "readme-link", "outside-link")
     dates = {
         "GIT_AUTHOR_DATE": "2025-01-02T03:04:05Z",
         "GIT_COMMITTER_DATE": "2025-01-02T03:04:06Z",
@@ -72,19 +77,54 @@ def local_repo(tmp_path):
     _git(repo, "add", "other.txt")
     _git(repo, "commit", "-q", "-m", "diverged commit", env=dates)
     diverged = _git(repo, "rev-parse", "HEAD")
-    return LocalForge(_Database(str(repo / ".git"))), root, ahead, diverged
+    _git(repo, "branch", "v2", ahead)
+    _git(repo, "tag", "v2", root)
+
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    (other / "unrelated.txt").write_text("unrelated\n", encoding="utf-8")
+    _git(other, "add", "unrelated.txt")
+    _git(
+        other,
+        "-c",
+        "user.name=Solo Author",
+        "-c",
+        "user.email=solo@example.test",
+        "commit",
+        "-q",
+        "-m",
+        "unrelated commit",
+        env=dates,
+    )
+    unrelated = _git(other, "rev-parse", "HEAD")
+    _git(repo, "fetch", "-q", str(other), f"{unrelated}:refs/heads/unrelated")
+    return LocalForge(_Database(str(repo / ".git"))), root, ahead, diverged, unrelated
 
 
 def test_file_text_bytes_and_over_cap(local_repo):
-    forge, root, _ahead, _diverged = local_repo
+    forge, root, _ahead, _diverged, _unrelated = local_repo
 
     assert queries.repo_file(None, forge, 1, REPO, "README.md", root) == "root\n"
     assert queries.repo_bytes(None, forge, 1, REPO, "README.md", root, 3) == b"root"
     assert queries.repo_file(None, forge, 1, REPO, "missing", root) is None
+    assert queries.repo_file(None, forge, 1, REPO, "requirements.txt", root) is None
+
+
+def test_file_reads_follow_only_in_tree_symlinks(local_repo):
+    forge, root, _ahead, _diverged, _unrelated = local_repo
+
+    assert queries.repo_file(None, forge, 1, REPO, "readme-link", root) == "root\n"
+    assert (
+        queries.repo_bytes(None, forge, 1, REPO, "readme-link", root, 20) == b"root\n"
+    )
+    assert queries.repo_file(None, forge, 1, REPO, "outside-link", root) is None
+    assert queries.repo_bytes(None, forge, 1, REPO, "outside-link", root, 20) is None
+    assert queries.repo_file(None, forge, 1, REPO, "docs", root) is None
 
 
 def test_branch_head_and_missing_branch(local_repo):
-    forge, _root, ahead, _diverged = local_repo
+    forge, _root, ahead, _diverged, _unrelated = local_repo
 
     assert refs.branch_sha(forge, "token", REPO, "ahead") == ahead
     assert refs.branch_status(forge, "token", REPO, "ahead").status_code == 200
@@ -100,7 +140,7 @@ def test_branch_head_and_missing_branch(local_repo):
 
 
 def test_compare_merge_base_counts_status_and_files(local_repo):
-    forge, root, ahead, diverged = local_repo
+    forge, root, ahead, diverged, _unrelated = local_repo
 
     forward = pulls.compare(forge, "token", REPO, root, ahead)
     assert forward["merge_base_commit"] == {"sha": root}
@@ -136,8 +176,36 @@ def test_compare_merge_base_counts_status_and_files(local_repo):
     ) == (0, 0, "identical", [])
 
 
+def test_branch_names_win_over_same_named_tags(local_repo):
+    forge, root, ahead, _diverged, _unrelated = local_repo
+
+    result = pulls.compare(forge, "token", REPO, root, "v2")
+    assert (result["ahead_by"], result["behind_by"]) == (1, 0)
+    assert queries.repo_file(None, forge, 1, REPO, "ahead.txt", "v2") == "one\ntwo\n"
+    assert (
+        queries.repo_bytes(None, forge, 1, REPO, "ahead.txt", "v2", 20) == b"one\ntwo\n"
+    )
+    assert refs.branch_sha(forge, "token", REPO, "v2") == ahead
+
+
+def test_permanent_compare_and_file_misses_are_not_outages(local_repo):
+    forge, root, _ahead, _diverged, unrelated = local_repo
+
+    assert queries.repo_file(None, forge, 1, REPO, "README.md", "missing") is None
+    assert queries.repo_bytes(None, forge, 1, REPO, "README.md", "missing", 20) is None
+    for base, head in (
+        ("missing", root),
+        ("0" * 40, root),
+        (root, unrelated),
+    ):
+        with pytest.raises(GitHubError) as missing:
+            pulls.compare(forge, "token", REPO, base, head)
+        assert type(missing.value) is GitHubError
+        assert missing.value.status == 404
+
+
 def test_commit_fields(local_repo):
-    forge, root, ahead, _diverged = local_repo
+    forge, root, ahead, _diverged, _unrelated = local_repo
 
     result = pulls.commit(forge, "token", REPO, ahead)
     assert result == {
