@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from atc.db import Rejected
+from atc.db import Conflict, Rejected
 from atc.services import Services
 from atc.settings import Settings
 from atc.solo.bootstrap import (
@@ -12,7 +12,7 @@ from atc.solo.bootstrap import (
     ensure,
 )
 from atc.solo.repos import register
-from atc.store import WorkspaceStore
+from atc.store import WorkspaceStore, review_health
 
 
 def _solo(clean_env, db):
@@ -90,7 +90,79 @@ def test_register_creates_a_covered_project_repository(clean_env, db, tmp_path):
     assert [(str(row["workspace_id"]), str(row["project_id"])) for row in projects] == [
         (workspace.id, project.id)
     ]
+    assert repo_id > 0
     assert repo_id in WorkspaceStore(db, workspace.id).project(project.id).repo_ids
+    services.releases.close()
+
+
+def test_register_refuses_duplicate_name_ignoring_case(clean_env, db, tmp_path):
+    services, workspace, project = _solo(clean_env, db)
+    register(
+        services,
+        workspace,
+        project.id,
+        "Product",
+        str(tmp_path / "one.git"),
+        "main",
+    )
+
+    for name in ("Product", "product"):
+        with pytest.raises(Conflict, match="repository with this name"):
+            register(
+                services,
+                workspace,
+                project.id,
+                name,
+                str(tmp_path / f"{name}.git"),
+                "main",
+            )
+
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT full_name FROM github_repos WHERE lower(full_name) = "
+            "lower('local/product')"
+        ).fetchall()
+    assert rows == [{"full_name": "local/Product"}]
+    services.releases.close()
+
+
+def test_registered_repository_survives_review_runtime_recovery(
+    clean_env, db, tmp_path
+):
+    services, workspace, project = _solo(clean_env, db)
+    repo_id = register(
+        services,
+        workspace,
+        project.id,
+        "product",
+        str(tmp_path / "product.git"),
+        "main",
+    )
+    workspace_id = workspace.id
+    project_id = project.id
+
+    with db.transaction() as conn:
+        for number in (11, 12, 13):
+            review_health.record_fault(
+                conn,
+                workspace_id,
+                project_id,
+                "claude",
+                {"repo_id": repo_id, "number": number},
+                project_name=project.name,
+                job_id=f"fault-{number}",
+            )
+
+    with db.transaction() as conn:
+        health = review_health.state(conn, workspace_id, project_id, "claude")
+        recovered = review_health.recover(
+            conn, workspace_id, project_id, "claude", job_id="healthy-review"
+        )
+
+    expected = [{"repo_id": repo_id, "number": number} for number in (11, 12, 13)]
+    assert health["unhealthy"] is True
+    assert health["affected"] == expected
+    assert recovered == expected
     services.releases.close()
 
 

@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import TYPE_CHECKING, Any
 
-from atc.db import NotFound, Rejected
+from atc.db import Conflict, NotFound, Rejected
 from atc.solo.bootstrap import INSTALLATION_IDS, LOCAL_ACCOUNT_ID
 
 if TYPE_CHECKING:
@@ -44,23 +44,27 @@ def register(
         if project is None:
             raise NotFound("project does not exist")
 
-        # Serialize allocation on the fixed local organisation. Negative ids
-        # cannot collide with GitHub's positive repository ids in a Solo DB.
+        # Serialize name checks and allocation on the fixed local organisation.
         conn.execute(
             "SELECT id FROM github_accounts WHERE id = %s FOR UPDATE",
             (LOCAL_ACCOUNT_ID,),
         )
+        full_name = f"local/{name}"
+        if conn.execute(
+            "SELECT 1 FROM github_repos WHERE account_id = %s "
+            "AND lower(full_name) = lower(%s)",
+            (LOCAL_ACCOUNT_ID, full_name),
+        ).fetchone():
+            raise Conflict("a repository with this name already exists")
         row = conn.execute(
-            "SELECT COALESCE(min(id), 0) - 1 AS id FROM github_repos "
-            "WHERE account_id = %s",
-            (LOCAL_ACCOUNT_ID,),
+            "SELECT COALESCE(max(id), 0) + 1 AS id FROM github_repos WHERE id > 0"
         ).fetchone()
         repo_id = int(row["id"])
         conn.execute(
             "INSERT INTO github_repos "
             "(id, account_id, full_name, private, default_branch) "
             "VALUES (%s, %s, %s, TRUE, %s)",
-            (repo_id, LOCAL_ACCOUNT_ID, f"local/{name}", default_branch),
+            (repo_id, LOCAL_ACCOUNT_ID, full_name, default_branch),
         )
         for installation_id in INSTALLATION_IDS.values():
             conn.execute(
