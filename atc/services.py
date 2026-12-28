@@ -43,7 +43,7 @@ class Services:
         if settings.profile == "solo":
             if github_transport is not None or private_keys is not None:
                 raise ValueError("Solo services do not accept GitHub test injections")
-            client = LocalForge(db)
+            client = LocalForge(db, solo_user=settings.solo_user)
             apps = LocalApps(settings)
             mirrored_apps = {}
             for name in apps.names():

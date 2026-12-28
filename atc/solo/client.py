@@ -23,8 +23,9 @@ class LocalForge:
     api_url = ""
     web_url = ""
 
-    def __init__(self, db: Database | None):
+    def __init__(self, db: Database | None, *, solo_user: str = "local"):
         self.db = db
+        self.solo_user = solo_user
         self.local_forge = self
         self.refused: list[str] = []
 

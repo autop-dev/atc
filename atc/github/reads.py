@@ -100,6 +100,7 @@ query Rollup($owner: String!, $name: String!, $number: Int!) {
 """.strip()
 
 
+@local
 def checks_state(
     client: GitHubClient, token: str, repo: str, pr: int, head_sha: str
 ) -> str:
@@ -180,6 +181,7 @@ def checks_state(
     return "pending" if pending else "success"
 
 
+@local
 def has_write_access(
     client: GitHubClient, token: str, repo: str, login: str, *, strict: bool = False
 ) -> bool:
@@ -361,6 +363,7 @@ def branch_head(client: GitHubClient, token: str, repo: str, branch: str) -> str
     return sha.lower() if re.fullmatch(r"[0-9a-fA-F]{40,64}", sha) else None
 
 
+@local
 def pushed_only_by(
     client: GitHubClient,
     token: str,
