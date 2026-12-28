@@ -22,10 +22,12 @@ from urllib.parse import quote
 
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.github.dispatch import local
 
 _REPOSITORY_URL_ID = re.compile(r"/repositories/(\d+)(?:$|[/?#])")
 
 
+@local
 def repository_id(
     apps: GitHubApps,
     client: GitHubClient,
@@ -186,6 +188,7 @@ def org_board(
     return board
 
 
+@local
 def issue(
     apps: GitHubApps,
     client: GitHubClient,
