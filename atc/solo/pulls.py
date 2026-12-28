@@ -6,6 +6,7 @@ from typing import Any
 
 from atc.github.client import GitHubError
 from atc.github.issues import STATUS_DESCRIPTION_MAX
+from atc.github.pulls import FILES_LIMIT
 from atc.redact import redact_text
 from atc.solo import gitops
 from atc.solo.issues import _actor, _repo
@@ -14,9 +15,10 @@ from atc.solo.ops import op
 
 def _payload(conn: Any, repo_id: int, repo: str, number: int) -> dict[str, Any]:
     row = conn.execute(
-        "SELECT number, title, body, state, author, node_id, draft, head_ref, "
-        "head_sha, base_ref FROM forge_items "
-        "WHERE repo_id = %s AND number = %s AND kind = 'pull'",
+        "SELECT i.number, i.title, i.body, i.state, i.author, i.node_id, "
+        "i.draft, i.head_ref, i.head_sha, i.base_ref, r.default_branch "
+        "FROM forge_items i JOIN github_repos r ON r.id = i.repo_id "
+        "WHERE i.repo_id = %s AND i.number = %s AND i.kind = 'pull'",
         (repo_id, number),
     ).fetchone()
     if row is None:
@@ -41,7 +43,13 @@ def _payload(conn: Any, repo_id: int, repo: str, number: int) -> dict[str, Any]:
             "sha": row["head_sha"],
             "repo": {"full_name": repo},
         },
-        "base": {"ref": row["base_ref"], "repo": {"full_name": repo}},
+        "base": {
+            "ref": row["base_ref"],
+            "repo": {
+                "full_name": repo,
+                "default_branch": row["default_branch"],
+            },
+        },
     }
 
 
@@ -128,7 +136,10 @@ def _change_records(forge, repo: str, number: int) -> list[dict[str, Any]]:
 
 @op("pulls.changed_files")
 def changed_files(forge, client, token, repo, number):
-    return sorted({item["filename"] for item in _change_records(forge, repo, number)})
+    records = _change_records(forge, repo, number)
+    if len(records) >= FILES_LIMIT:
+        return None
+    return sorted({item["filename"] for item in records})
 
 
 @op("pulls.set_base")
@@ -175,7 +186,7 @@ def native_links(forge, client, token, repo, issue):
             {
                 "repo": repo,
                 "number": r["number"],
-                "state": r["state"],
+                "state": str(r["state"]).upper(),
                 "draft": r["draft"],
             }
             for r in rows
@@ -209,8 +220,7 @@ def add_native_link(forge, client, token, issue_id, pr_id):
 def set_status(forge, client, token, repo, sha, *, context, state, description):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        text = (description or "")[:STATUS_DESCRIPTION_MAX]
-        text = redact_text(text, max_len=len(text) + 1)
+        text = redact_text(description or "")[:STATUS_DESCRIPTION_MAX]
         conn.execute(
             "INSERT INTO forge_statuses (repo_id, sha, context, state, description) "
             "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (repo_id, sha, context) "

@@ -5,7 +5,8 @@ import subprocess
 
 import pytest
 
-from atc.flows import review
+from atc.db import Rejected
+from atc.flows import pr_jobs, pr_linkage, review
 from atc.github import issues, pulls, reads
 from atc.github.client import GitHubError
 from atc.solo import pulls as solo_pulls
@@ -102,7 +103,10 @@ def test_create_draft_then_read_has_the_fields_callers_read(solo):
         "node_id": f"solo-pull-{repo_id}-1",
         "merged": False,
         "head": {"ref": "work", "sha": head_sha, "repo": {"full_name": REPO}},
-        "base": {"ref": "main", "repo": {"full_name": REPO}},
+        "base": {
+            "ref": "main",
+            "repo": {"full_name": REPO, "default_branch": "main"},
+        },
     }
     assert created == expected
     assert pulls.pull(services.github, token, REPO, 1) == expected
@@ -164,6 +168,30 @@ def test_changed_files_from_merge_base(solo):
     }
 
 
+def test_changed_files_over_compare_cap_are_complete(solo):
+    services, _project, _repo_id, token, _base, _head = solo
+    git_dir = solo_pulls.gitops._directory(services.github, REPO)
+    worktree = os.path.dirname(git_dir)
+    for number in range(301):
+        with open(
+            os.path.join(worktree, f"bulk-{number:03}.txt"),
+            "w",
+            encoding="utf-8",
+        ) as file:
+            file.write(f"{number}\n")
+    _git(worktree, "add", ".")
+    _git(worktree, "commit", "-q", "-m", "bulk change")
+    created = _create(solo)
+
+    files = pulls.changed_files(services.github, token, REPO, created["number"])
+
+    assert files is not None
+    assert len(files) == 305
+    assert "bulk-000.txt" in files and "bulk-300.txt" in files
+    comparison = pulls.compare(services.github, token, REPO, "main", "work")
+    assert len(comparison["files"]) == 300
+
+
 def test_lookup_by_head_branch(solo):
     services, _project, _repo_id, token, _base, _head = solo
     created = _create(solo)
@@ -186,8 +214,18 @@ def test_native_link_is_idempotent(solo):
 
     assert pulls.native_links(services.github, token, REPO, task["number"]) == (
         task["node_id"],
-        [{"repo": REPO, "number": 2, "state": "open", "draft": True}],
+        [{"repo": REPO, "number": 2, "state": "OPEN", "draft": True}],
         True,
+    )
+
+    pulls.mark_ready(services.github, token, change["node_id"])
+    pr_linkage.require(
+        services.github,
+        token,
+        REPO,
+        task["number"],
+        change["number"],
+        ready=True,
     )
 
 
@@ -249,6 +287,46 @@ def test_status_latest_per_context(solo, db):
         {"context": "Autop / review", "state": "success", "description": "latest"},
         {"context": "ci/test", "state": "failure", "description": "failed"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("description", "secret"),
+    [
+        ("x" * 129 + " ghp_" + "A" * 36, "ghp_"),
+        ("x" * 120 + " https://user:supersecretpassword@host", "supersecretpassword"),
+    ],
+)
+def test_status_redacts_credentials_crossing_description_limit(
+    solo, db, description, secret
+):
+    services, _project, repo_id, token, _base, head = solo
+    issues.set_status(
+        services.github,
+        token,
+        REPO,
+        head,
+        context="boundary",
+        state="failure",
+        description=description,
+    )
+
+    with db.transaction() as conn:
+        stored = conn.execute(
+            "SELECT description FROM forge_statuses "
+            "WHERE repo_id = %s AND sha = %s AND context = 'boundary'",
+            (repo_id, head),
+        ).fetchone()["description"]
+    assert secret not in stored
+    assert "[redacted]" in stored
+    assert len(stored) <= issues.STATUS_DESCRIPTION_MAX
+
+
+def test_default_branch_head_is_refused_for_coder_job(solo):
+    services, project, repo_id, _token, _base, _head = solo
+    created = _create(solo, head="main", base="work", draft=False)
+
+    with pytest.raises(Rejected, match="the PR head is the default branch main"):
+        pr_jobs.build_conflict_fix_job(services, project, repo_id, created["number"])
 
 
 def test_pre_review_builder_accepts_a_local_draft(solo):
