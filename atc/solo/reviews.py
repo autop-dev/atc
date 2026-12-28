@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from atc.github.client import GitHubError
+from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import redact_text
+from atc.solo import gitops, gitread
 from atc.solo.issues import _actor, _repo
 from atc.solo.ops import op
 from atc.solo.pulls import _payload
@@ -128,15 +129,34 @@ def failing_checks(forge, client, token, repo, sha):
 
 @op("reads.pushed_only_by")
 def pushed_only_by(forge, client, token, repo, branch, *, since, head, actor):
-    del token, since
+    del token
     if actor.strip().lower() != "autop-coder[bot]":
+        return False
+    since, head = since.lower(), head.lower()
+    try:
+        directory = gitops._directory(forge, repo)
+        if gitops._branch_sha(forge, repo, branch).lower() != head:
+            return False
+        merge_base = gitread.run(directory, "merge-base", since, head).decode().strip()
+        if merge_base.lower() != since:
+            return False
+        pushed = (
+            gitread.run(directory, "rev-list", "--reverse", f"{since}..{head}")
+            .decode()
+            .splitlines()
+        )
+    except GitHubUnavailable:
+        raise
+    except GitHubError:
+        return False
+    if not pushed:
         return False
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        return bool(
-            conn.execute(
-                "SELECT 1 FROM pushed_branch_heads WHERE repo_id = %s "
-                "AND branch = %s AND lower(head_sha) = lower(%s) LIMIT 1",
-                (repo_id, branch, head),
-            ).fetchone()
-        )
+        rows = conn.execute(
+            "SELECT lower(head_sha) AS head_sha FROM pushed_branch_heads "
+            "WHERE repo_id = %s AND branch = %s AND lower(head_sha) = ANY(%s)",
+            (repo_id, branch, pushed),
+        ).fetchall()
+    proven = {str(row["head_sha"]) for row in rows}
+    return all(commit.lower() in proven for commit in pushed)

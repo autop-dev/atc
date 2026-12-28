@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from atc.flows import pr_jobs
 from atc.flows import review_context as rc
 from atc.github import pulls, reads, threads
 from atc.github.client import GitHubError
-from tests.test_solo_pulls import REPO, _create
+from atc.solo import gitops
+from tests.test_solo_pulls import REPO, _create, _git
 
 pytest_plugins = ("tests.test_solo_pulls",)
 
@@ -22,6 +25,17 @@ def _post(solo, event, body, *, token=None):
         event=event,
         body=body,
     )
+
+
+def _record_pushes(db, project, repo_id, branch, *heads):
+    with db.transaction() as conn:
+        for head in heads:
+            conn.execute(
+                "INSERT INTO pushed_branch_heads "
+                "(workspace_id, project_id, repo_id, branch, head_sha) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (project.workspace_id, project.id, repo_id, branch, head),
+            )
 
 
 def test_post_then_read_review_fields(solo):
@@ -100,6 +114,56 @@ def test_checks_do_not_hold_a_review(solo):
 
     assert reads.checks_state(services.github, token, REPO, 1, head) == "empty"
     assert pulls.failing_checks(services.github, token, REPO, head) == ""
+
+
+def test_pushed_only_by_requires_every_forward_commit_to_be_coder_proven(solo, db):
+    services, project, repo_id, token, base, head = solo
+    _record_pushes(db, project, repo_id, "work", head)
+
+    assert reads.pushed_only_by(
+        services.github,
+        token,
+        REPO,
+        "work",
+        since=base,
+        head=head,
+        actor="autop-coder[bot]",
+    )
+
+
+def test_pushed_only_by_refuses_an_unproven_foreign_commit(solo, db):
+    services, project, repo_id, token, base, _head = solo
+    worktree = os.path.dirname(gitops._directory(services.github, REPO))
+    _git(worktree, "commit", "--allow-empty", "-q", "-m", "coder change")
+    coder_head = _git(worktree, "rev-parse", "HEAD")
+    _record_pushes(db, project, repo_id, "work", coder_head)
+
+    assert not reads.pushed_only_by(
+        services.github,
+        token,
+        REPO,
+        "work",
+        since=base,
+        head=coder_head,
+        actor="autop-coder[bot]",
+    )
+
+
+def test_pushed_only_by_refuses_a_rewound_branch(solo, db):
+    services, project, repo_id, token, base, old_head = solo
+    worktree = os.path.dirname(gitops._directory(services.github, REPO))
+    _git(worktree, "reset", "--hard", "-q", base)
+    _record_pushes(db, project, repo_id, "work", base)
+
+    assert not reads.pushed_only_by(
+        services.github,
+        token,
+        REPO,
+        "work",
+        since=old_head,
+        head=base,
+        actor="autop-coder[bot]",
+    )
 
 
 def test_address_review_builder_reads_local_findings(solo):
