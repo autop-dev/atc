@@ -18,6 +18,7 @@ from typing import Any
 
 from atc.github import issues
 from atc.github.client import GitHubClient, GitHubError
+from atc.github.dispatch import local
 
 # The files endpoint returns at most 3,000 records; a response at that ceiling
 # is indistinguishable from a truncated one (the core's `_changed_files`).
@@ -309,6 +310,7 @@ def issue_comments(
     )
 
 
+@local
 def compare(
     client: GitHubClient, token: str, repo: str, base: str, head: str
 ) -> dict[str, Any]:
@@ -320,6 +322,7 @@ def compare(
     ).json()
 
 
+@local
 def commit(client: GitHubClient, token: str, repo: str, sha: str) -> dict[str, Any]:
     """One commit, used when the plane must prove its exact parent graph."""
     return client.request(

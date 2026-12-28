@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from atc.github.apps import GitHubApps
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.github.dispatch import local
 
 _REPOSITORY_URL_ID = re.compile(r"/repositories/(\d+)(?:$|[/?#])")
 
@@ -213,6 +214,7 @@ def issue(
         return None
 
 
+@local
 def repo_file(
     apps: GitHubApps,
     client: GitHubClient,
@@ -375,6 +377,7 @@ def public_bytes(
     )
 
 
+@local
 def repo_bytes(
     apps: GitHubApps,
     client: GitHubClient,

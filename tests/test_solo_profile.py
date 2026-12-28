@@ -1,3 +1,4 @@
+import subprocess
 import threading
 
 import httpx
@@ -8,6 +9,7 @@ from psycopg.errors import CheckViolation, InsufficientPrivilege
 from atc import app as app_module
 from atc.app import create_app
 from atc.db import StoreUnavailable
+from atc.github import queries
 from atc.github.client import GitHubClient
 from atc.services import Services
 from atc.settings import BoundaryViolation, SettingError, Settings
@@ -39,6 +41,30 @@ def test_default_profile_is_cloud_and_builds_the_http_client(clean_env):
         assert settings.profile == "cloud"
         assert settings.solo_user == "local"
         assert isinstance(services.github, GitHubClient)
+    finally:
+        services.close()
+
+
+def test_cloud_profile_never_starts_git(clean_env, monkeypatch):
+    def no_git(*_args, **_kwargs):
+        pytest.fail("the cloud profile started git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=b"cloud"))
+    services = Services.build(Settings.from_env(clean_env), github_transport=transport)
+    try:
+        assert (
+            queries.repo_file(
+                services.apps,
+                services.github,
+                1,
+                "org/repo",
+                "spec.md",
+                "main",
+                token="token",
+            )
+            == "cloud"
+        )
     finally:
         services.close()
 
