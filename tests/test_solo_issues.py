@@ -96,6 +96,7 @@ def test_comments_post_list_and_find_comment(solo):
     )
 
     assert first["id"] < second["id"]
+    assert first["issue_url"] == "/repos/local/product/issues/1"
     assert second["body"] == f"secret {MARK}"
     assert pulls.issue_comments(services.github, token, "local/product", 1) == [
         first,
@@ -115,6 +116,38 @@ def test_comments_post_list_and_find_comment(solo):
             "autop-atc[bot]",
         )
         == first
+    )
+
+
+def test_long_bodies_and_comments_round_trip(solo):
+    services, _, token = solo
+    issue_body = "issue body\n" + "a" * 9_000 + "\nSpec: trailing"
+    edited_body = "edited body\n" + "b" * 9_000 + "\nBlocked-by: trailing"
+    marker = "<!-- trailing-marker -->"
+    comment_body = "comment\n" + "c" * 9_000 + "\n" + marker
+
+    created = _create(solo, body=issue_body)
+    assert created["body"] == issue_body
+
+    edited = issues.edit_body(
+        services.github, token, "local/product", created["number"], edited_body
+    )
+    assert edited["body"] == edited_body
+
+    posted = issues.comment(
+        services.github, token, "local/product", created["number"], comment_body
+    )
+    assert posted["body"] == comment_body
+    assert (
+        issues.find_comment(
+            services.github,
+            token,
+            "local/product",
+            created["number"],
+            marker,
+            "autop-atc[bot]",
+        )
+        == posted
     )
 
 

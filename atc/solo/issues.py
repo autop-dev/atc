@@ -52,12 +52,13 @@ def _payload(conn: Any, repo_id: int, number: int) -> dict[str, Any]:
     return answer
 
 
-def _comment(row: Any) -> dict[str, Any]:
+def _comment(row: Any, repo: str, number: int) -> dict[str, Any]:
     return {
         "id": row["id"],
         "body": row["body"],
         "user": {"login": row["author"]},
         "created_at": row["created_at"].isoformat(),
+        "issue_url": f"/repos/{repo}/issues/{number}",
     }
 
 
@@ -117,8 +118,8 @@ def create_issue(forge, client, token, repo, *, title, body, labels):
             (
                 repo_id,
                 number,
-                redact_text(title),
-                redact_text(body),
+                redact_text(title, max_len=len(title) + 1),
+                redact_text(body, max_len=len(body) + 1),
                 _actor(token),
                 f"solo-issue-{repo_id}-{number}",
             ),
@@ -175,9 +176,14 @@ def _post_comment(forge, token: str, repo: str, number: int, body: str):
         row = conn.execute(
             "INSERT INTO forge_comments (repo_id, number, author, body) "
             "VALUES (%s, %s, %s, %s) RETURNING id, author, body, created_at",
-            (repo_id, number, _actor(token), redact_text(body)),
+            (
+                repo_id,
+                number,
+                _actor(token),
+                redact_text(body, max_len=len(body) + 1),
+            ),
         ).fetchone()
-        return _comment(row)
+        return _comment(row, repo, number)
 
 
 @op("issues.comment")
@@ -195,7 +201,7 @@ def _comments(forge, repo: str, number: int):
             "WHERE repo_id = %s AND number = %s ORDER BY id",
             (repo_id, number),
         ).fetchall()
-        return [_comment(row) for row in rows]
+        return [_comment(row, repo, number) for row in rows]
 
 
 @op("issues._own_comments")
@@ -218,13 +224,13 @@ def issue_comment(forge, client, token, repo, comment_id):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
         row = conn.execute(
-            "SELECT id, author, body, created_at FROM forge_comments "
+            "SELECT id, number, author, body, created_at FROM forge_comments "
             "WHERE repo_id = %s AND id = %s",
             (repo_id, comment_id),
         ).fetchone()
         if row is None:
             raise GitHubError(404, "GET /repos/{repo}/issues/comments/{id}")
-        return _comment(row)
+        return _comment(row, repo, int(row["number"]))
 
 
 def _update(forge, repo: str, number: int, clause: str, values: tuple[Any, ...]):
@@ -241,7 +247,13 @@ def _update(forge, repo: str, number: int, clause: str, values: tuple[Any, ...])
 
 @op("issues.edit_body")
 def edit_body(forge, client, token, repo, number, body):
-    return _update(forge, repo, number, "body = %s", (redact_text(body),))
+    return _update(
+        forge,
+        repo,
+        number,
+        "body = %s",
+        (redact_text(body, max_len=len(body) + 1),),
+    )
 
 
 @op("issues.close_issue")
