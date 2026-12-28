@@ -285,7 +285,7 @@ def _files(directory: str, merge_base: str, head: str) -> list[dict]:
         if previous is not None:
             item["previous_filename"] = previous
         files.append(item)
-    return files[:300]
+    return files
 
 
 @op("pulls.compare")
@@ -315,7 +315,7 @@ def compare(forge, client, token: str, repo: str, base: str, head: str) -> dict:
         "ahead_by": ahead,
         "behind_by": behind,
         "status": status,
-        "files": _files(directory, merge_base, head),
+        "files": _files(directory, merge_base, head)[:300],
         "commits": [{"sha": sha} for sha in commits],
     }
 

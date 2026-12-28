@@ -257,6 +257,7 @@ def edit_comment(
     ).json()
 
 
+@local
 def status_state(
     client: GitHubClient, token: str, repo: str, sha: str, *, context: str
 ) -> str:
@@ -275,6 +276,7 @@ def status_state(
     return ""
 
 
+@local
 def set_status(
     client: GitHubClient,
     token: str,
