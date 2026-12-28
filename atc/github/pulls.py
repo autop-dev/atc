@@ -284,6 +284,7 @@ def changed_files(
     return sorted(set(names))
 
 
+@local
 def reviews(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[dict[str, Any]]:
@@ -294,6 +295,7 @@ def reviews(
     )
 
 
+@local
 def review_comments(
     client: GitHubClient,
     token: str,
@@ -372,6 +374,7 @@ def set_base(
     )
 
 
+@local
 def post_review(
     client: GitHubClient,
     token: str,
@@ -580,6 +583,7 @@ def labels_of(pull_payload: dict[str, Any]) -> set[str]:
     }
 
 
+@local
 def review(
     client: GitHubClient, token: str, repo: str, number: int, review_id: int
 ) -> dict[str, Any]:
@@ -591,6 +595,7 @@ def review(
     ).json()
 
 
+@local
 def review_comment(
     client: GitHubClient, token: str, repo: str, comment_id: int
 ) -> dict[str, Any]:
@@ -614,6 +619,7 @@ def issue_comment(
     ).json()
 
 
+@local
 def failing_checks(client: GitHubClient, token: str, repo: str, sha: str) -> str:
     """Bounded failure evidence for one head (the core's
     `_failing_check_excerpt`: `name: STATE link` per failing check), read as

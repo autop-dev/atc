@@ -22,11 +22,11 @@ def test_repository_migrations_are_contiguous_and_named():
     assert [m.version for m in migrations] == list(range(1, len(migrations) + 1))
     assert migrations[0].name == "control_plane"
     assert [(m.version, m.name) for m in migrations[-5:]] == [
-        (26, "webhook_recovery_retention"),
         (27, "account_access_levels"),
         (28, "local_forge"),
         (29, "forge_comments"),
         (30, "forge_links_statuses"),
+        (31, "forge_reviews"),
     ]
 
 
