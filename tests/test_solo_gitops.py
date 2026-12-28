@@ -141,6 +141,30 @@ def test_branch_head_and_missing_branch(local_repo):
     assert missing.value.status == 404
 
 
+def test_missing_nested_branch_with_branch_parent_is_404(local_repo):
+    forge, _root, ahead, _diverged, _unrelated = local_repo
+    repo = os.path.dirname(forge.db.git_dir)
+    _git(repo, "branch", "feat", ahead)
+
+    assert refs.branch_sha(forge, "token", REPO, "feat/x") is None
+    assert reads.branch_head(forge, "token", REPO, "feat/x") == ""
+    with pytest.raises(GitHubError) as missing:
+        refs.branch_status(forge, "token", REPO, "feat/x")
+    assert type(missing.value) is GitHubError
+    assert missing.value.status == 404
+
+
+def test_missing_branch_that_differs_only_in_case_is_404(local_repo):
+    forge, _root, _ahead, _diverged, _unrelated = local_repo
+
+    assert refs.branch_sha(forge, "token", REPO, "Main") is None
+    assert reads.branch_head(forge, "token", REPO, "Main") == ""
+    with pytest.raises(GitHubError) as missing:
+        refs.branch_status(forge, "token", REPO, "Main")
+    assert type(missing.value) is GitHubError
+    assert missing.value.status == 404
+
+
 def test_existing_branch_with_missing_commit_is_unavailable(tmp_path):
     repo = tmp_path / "broken"
     repo.mkdir()

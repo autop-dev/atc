@@ -31,7 +31,18 @@ def _directory(forge, repo: str) -> str:
 
 
 def _confirm_loose_ref_absent(directory: str, candidate: str) -> None:
-    path = os.path.join(directory, *candidate.split("/"))
+    path = directory
+    for part in candidate.split("/"):
+        try:
+            with os.scandir(path) as entries:
+                entry = next((entry for entry in entries if entry.name == part), None)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError as exc:
+            raise GitHubUnavailable(0, "local git branch") from exc
+        if entry is None:
+            return
+        path = entry.path
     try:
         with open(path, "rb"):
             pass
@@ -42,7 +53,7 @@ def _confirm_loose_ref_absent(directory: str, candidate: str) -> None:
         except OSError as exc:
             raise GitHubUnavailable(0, "local git branch") from exc
         return
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return
     except OSError as exc:
         raise GitHubUnavailable(0, "local git branch") from exc
