@@ -124,6 +124,7 @@ def _response_json(response: Any, what: str) -> Any:
         raise GitHubError(502, f"{what} (malformed response)") from None
 
 
+@local
 def pull(
     client: GitHubClient,
     token: str,
@@ -165,6 +166,7 @@ def check_runs(client: GitHubClient, token: str, repo: str, sha: str) -> Any:
     ).json()
 
 
+@local
 def create_pull(
     client: GitHubClient,
     token: str,
@@ -174,22 +176,27 @@ def create_pull(
     body: str,
     head: str,
     base: str,
+    draft: bool = False,
 ) -> dict[str, Any]:
     """Open one pull request. Labels and closing links are deliberately absent."""
     what = "POST /repos/{repo}/pulls"
+    payload: dict[str, Any] = {"title": title, "body": body, "head": head, "base": base}
+    if draft:
+        payload["draft"] = True
     return _response_json(
         client.request(
             "POST",
             f"/repos/{repo}/pulls",
             what=what,
             bearer=token,
-            json={"title": title, "body": body, "head": head, "base": base},
+            json=payload,
             ok=(201,),
         ),
         what,
     )
 
 
+@local
 def open_by_head(
     client: GitHubClient, token: str, repo: str, head: str
 ) -> dict[str, Any] | None:
@@ -259,6 +266,7 @@ def release_pull(
     }, ""
 
 
+@local
 def changed_files(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[str] | None:
@@ -349,6 +357,7 @@ def update_branch(
     )
 
 
+@local
 def set_base(
     client: GitHubClient, token: str, repo: str, number: int, base: str
 ) -> None:
@@ -448,6 +457,7 @@ mutation Ready($id: ID!) {
 """.strip()
 
 
+@local
 def mark_ready(client: GitHubClient, token: str, node_id: str) -> None:
     """Draft → ready. REST has no endpoint for this transition."""
     client.graphql(
@@ -483,6 +493,7 @@ mutation LinkIssue($issue: ID!, $pr: ID!) {
 """.strip()
 
 
+@local
 def native_links(
     client: GitHubClient, token: str, repo: str, issue: int
 ) -> tuple[str, list[dict[str, Any]], bool] | None:
@@ -535,6 +546,7 @@ def native_links(
     return issue_id, links, False
 
 
+@local
 def add_native_link(
     client: GitHubClient, token: str, issue_id: str, pr_id: str
 ) -> None:

@@ -314,6 +314,7 @@ def sub_issues(
         return None
 
 
+@local
 def pr_for_branch(
     client: GitHubClient, token: str, repo: str, branch: str, *, strict: bool = False
 ) -> int | None:
