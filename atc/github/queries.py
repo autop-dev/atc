@@ -216,6 +216,7 @@ def issue(
         return None
 
 
+@local
 def repo_file(
     apps: GitHubApps,
     client: GitHubClient,
@@ -378,6 +379,7 @@ def public_bytes(
     )
 
 
+@local
 def repo_bytes(
     apps: GitHubApps,
     client: GitHubClient,

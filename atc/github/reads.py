@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.github.dispatch import local
 
 STATUS_PREFIX = "Autop / "
 
@@ -337,6 +338,7 @@ def pr_for_branch(
     return None
 
 
+@local
 def branch_head(client: GitHubClient, token: str, repo: str, branch: str) -> str | None:
     """The remote head of `branch`: its SHA, "" when GitHub says it does not
     exist, None when unreadable. The plane's view of the one git fact of the
