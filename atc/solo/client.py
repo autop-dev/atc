@@ -6,6 +6,7 @@ from typing import Any, NoReturn
 
 from atc.db import Database
 from atc.github.client import GitHubError
+from atc.solo import ops
 
 
 class ForgeUnsupported(GitHubError):
@@ -29,6 +30,13 @@ class LocalForge:
 
     def close(self) -> None:
         pass
+
+    def call(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        """Call the registered local counterpart with this forge first."""
+        operation = ops.OPS.get(name)
+        if operation is None:
+            self._unsupported(name)
+        return operation(self, *args, **kwargs)
 
     def _unsupported(self, what: str) -> NoReturn:
         self.refused.append(what)
