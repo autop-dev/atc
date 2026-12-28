@@ -17,7 +17,7 @@ def local(fn: Callable[..., Any]) -> Callable[..., Any]:
     def call(*args: Any, **kwargs: Any) -> Any:
         client = kwargs["client"] if "client" in kwargs else args[client_index]
         forge = getattr(client, "local_forge", None)
-        if forge is None:
+        if forge is not client:
             return fn(*args, **kwargs)
         return forge.call(name, *args, **kwargs)
 

@@ -18,6 +18,7 @@ from typing import Any
 
 from atc.github import issues
 from atc.github.client import GitHubClient, GitHubError
+from atc.github.dispatch import local
 
 # The files endpoint returns at most 3,000 records; a response at that ceiling
 # is indistinguishable from a truncated one (the core's `_changed_files`).
@@ -299,6 +300,7 @@ def review_comments(
     )
 
 
+@local
 def issue_comments(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[dict[str, Any]]:
@@ -381,6 +383,7 @@ def post_review(
     ).json()
 
 
+@local
 def post_comment(
     client: GitHubClient, token: str, repo: str, number: int, body: str
 ) -> dict[str, Any]:
@@ -394,6 +397,7 @@ def post_comment(
     ).json()
 
 
+@local
 def add_labels(
     client: GitHubClient, token: str, repo: str, number: int, labels: list[str]
 ) -> None:
@@ -584,6 +588,7 @@ def review_comment(
     ).json()
 
 
+@local
 def issue_comment(
     client: GitHubClient, token: str, repo: str, comment_id: int
 ) -> dict[str, Any]:
