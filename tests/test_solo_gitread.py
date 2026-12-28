@@ -104,6 +104,33 @@ def test_permanent_git_misses_are_not_outages(
     assert missing.value.status == 404
 
 
+def test_open_error_wins_over_unknown_revision(tmp_path, monkeypatch):
+    stderr = (
+        b"error: unable to open loose object deadbeef: Permission denied\n"
+        b"fatal: ambiguous argument 'deadbeef^{commit}': unknown revision\n"
+    )
+
+    def completed(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 128, stdout=b"", stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", completed)
+
+    with pytest.raises(GitHubUnavailable):
+        gitread.run(str(tmp_path), "rev-parse", "deadbeef^{commit}")
+
+
+def test_for_each_ref_stderr_is_unavailable(tmp_path, monkeypatch):
+    def completed(argv, **kwargs):
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=b"", stderr=b"warning: ref is unreadable\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", completed)
+
+    with pytest.raises(GitHubUnavailable):
+        gitread.run(str(tmp_path), "for-each-ref", "refs/heads/main")
+
+
 def test_discovered_blob_missing_from_partial_clone_is_unavailable(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

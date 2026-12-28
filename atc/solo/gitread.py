@@ -30,6 +30,11 @@ _NOT_FOUND = re.compile(
     rb"needed a single revision",
     re.IGNORECASE,
 )
+_OPEN_ERROR = re.compile(
+    rb"unable to open|could not open|cannot open|permission denied|"
+    rb"operation not permitted",
+    re.IGNORECASE,
+)
 
 
 def validate(value: str) -> None:
@@ -92,9 +97,16 @@ def run(git_dir: str, *args: str, cap: int | None = None) -> bytes:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitHubUnavailable(0, f"local git {args[0]}") from exc
+    if args[0] == "for-each-ref" and result.stderr:
+        raise GitHubUnavailable(0, "local git for-each-ref")
     if result.returncode:
         if args[0] == "merge-base" and result.returncode == 1:
             raise GitHubError(404, "local git merge-base")
-        error = GitHubError if _NOT_FOUND.search(result.stderr) else GitHubUnavailable
+        if _OPEN_ERROR.search(result.stderr):
+            error = GitHubUnavailable
+        elif _NOT_FOUND.search(result.stderr):
+            error = GitHubError
+        else:
+            error = GitHubUnavailable
         raise error(404 if error is GitHubError else 0, f"local git {args[0]}")
     return result.stdout if cap is None else result.stdout[: cap + 1]

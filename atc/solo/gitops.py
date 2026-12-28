@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 
@@ -29,6 +30,25 @@ def _directory(forge, repo: str) -> str:
     return str(row["git_dir"])
 
 
+def _confirm_loose_ref_absent(directory: str, candidate: str) -> None:
+    path = os.path.join(directory, *candidate.split("/"))
+    try:
+        with open(path, "rb"):
+            pass
+    except IsADirectoryError:
+        try:
+            with os.scandir(path) as entries:
+                next(entries, None)
+        except OSError as exc:
+            raise GitHubUnavailable(0, "local git branch") from exc
+        return
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise GitHubUnavailable(0, "local git branch") from exc
+    raise GitHubUnavailable(0, "local git branch")
+
+
 def _resolve_commit(directory: str, ref: str) -> str:
     gitread.validate(ref)
     is_sha = _SHA.fullmatch(ref) is not None
@@ -37,6 +57,7 @@ def _resolve_commit(directory: str, ref: str) -> str:
         expected = b"\t" + candidate.encode()
         refs = gitread.run(directory, "for-each-ref", candidate).splitlines()
         if not any(line.endswith(expected) for line in refs):
+            _confirm_loose_ref_absent(directory, candidate)
             raise GitHubError(404, "local git branch")
     try:
         return (

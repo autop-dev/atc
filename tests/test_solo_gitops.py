@@ -166,6 +166,49 @@ def test_existing_branch_with_missing_commit_is_unavailable(tmp_path):
         refs.branch_sha(forge, "token", REPO, "main")
 
 
+def test_broken_branch_ref_is_unavailable(local_repo):
+    forge, _root, _ahead, _diverged, _unrelated = local_repo
+    ref = os.path.join(forge.db.git_dir, "refs", "heads", "main")
+    with open(ref, "w", encoding="ascii") as broken:
+        broken.write("broken\n")
+
+    with pytest.raises(GitHubUnavailable):
+        refs.branch_sha(forge, "token", REPO, "main")
+    with pytest.raises(GitHubUnavailable):
+        refs.branch_status(forge, "token", REPO, "main")
+    assert reads.branch_head(forge, "token", REPO, "main") is None
+    with pytest.raises(GitHubUnavailable):
+        queries.repo_file(None, forge, 1, REPO, "README.md", "main")
+
+
+def test_unreadable_branch_ref_is_unavailable(local_repo):
+    forge, root, _ahead, _diverged, _unrelated = local_repo
+    repo = os.path.dirname(forge.db.git_dir)
+    _git(repo, "branch", "epic/1", root)
+    directory = os.path.join(forge.db.git_dir, "refs", "heads", "epic")
+    original_mode = os.stat(directory).st_mode
+    os.chmod(directory, 0)
+    try:
+        with pytest.raises(GitHubUnavailable):
+            refs.branch_sha(forge, "token", REPO, "epic/1")
+    finally:
+        os.chmod(directory, original_mode)
+
+
+def test_full_sha_with_unreadable_commit_is_unavailable(local_repo):
+    forge, root, _ahead, _diverged, _unrelated = local_repo
+    object_path = os.path.join(forge.db.git_dir, "objects", root[:2], root[2:])
+    original_mode = os.stat(object_path).st_mode
+    os.chmod(object_path, 0)
+    try:
+        with pytest.raises(GitHubUnavailable):
+            queries.repo_file(None, forge, 1, REPO, "README.md", root)
+        with pytest.raises(GitHubUnavailable):
+            queries.repo_bytes(None, forge, 1, REPO, "README.md", root, 20)
+    finally:
+        os.chmod(object_path, original_mode)
+
+
 def test_compare_merge_base_counts_status_and_files(local_repo):
     forge, root, ahead, diverged, _unrelated = local_repo
 
