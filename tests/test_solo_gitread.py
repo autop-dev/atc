@@ -1,11 +1,24 @@
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
 
 from atc.github.client import GitHubError, GitHubRefused, GitHubUnavailable
-from atc.solo import gitread
+from atc.solo import gitops, gitread
+
+
+def _git(repo, *args) -> str:
+    completed = subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout.strip()
 
 
 @pytest.mark.parametrize(
@@ -64,7 +77,6 @@ def test_runs_without_user_or_system_config(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("args", "stderr", "returncode"),
     [
-        (("cat-file", "blob", "deadbeef"), b"fatal: bad file\n", 128),
         (
             ("cat-file", "blob", "deadbeef"),
             b"fatal: path 'README.md' exists on disk, but not in 'main'\n",
@@ -90,3 +102,23 @@ def test_permanent_git_misses_are_not_outages(
         gitread.run(str(tmp_path), *args)
     assert type(missing.value) is GitHubError
     assert missing.value.status == 404
+
+
+def test_discovered_blob_missing_from_partial_clone_is_unavailable(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "-q", "-b", "main")
+    _git(source, "config", "user.name", "Solo Author")
+    _git(source, "config", "user.email", "solo@example.test")
+    (source / "README.md").write_text("partial\n", encoding="utf-8")
+    _git(source, "add", "README.md")
+    _git(source, "commit", "-q", "-m", "partial clone source")
+    _git(source, "config", "uploadpack.allowFilter", "true")
+
+    clone = tmp_path / "partial.git"
+    _git(
+        tmp_path, "clone", "-q", "--bare", "--filter=blob:none", source.as_uri(), clone
+    )
+
+    with pytest.raises(GitHubUnavailable):
+        gitops._read_blob(str(clone), "main", "README.md")

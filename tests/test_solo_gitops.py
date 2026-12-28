@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from atc.github import pulls, queries, reads, refs
-from atc.github.client import GitHubError
+from atc.github.client import GitHubError, GitHubUnavailable
 from atc.solo.client import LocalForge
 
 REPO = "local/product"
@@ -134,9 +134,36 @@ def test_branch_head_and_missing_branch(local_repo):
     )
     assert refs.branch_sha(forge, "token", REPO, "missing") is None
     assert reads.branch_head(forge, "token", REPO, "missing") == ""
+    _git(os.path.dirname(forge.db.git_dir), "branch", "missing/nested", ahead)
+    assert refs.branch_sha(forge, "token", REPO, "missing") is None
     with pytest.raises(GitHubError) as missing:
         refs.branch_status(forge, "token", REPO, "missing")
     assert missing.value.status == 404
+
+
+def test_existing_branch_with_missing_commit_is_unavailable(tmp_path):
+    repo = tmp_path / "broken"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(
+        repo,
+        "-c",
+        "user.name=Solo Author",
+        "-c",
+        "user.email=solo@example.test",
+        "commit",
+        "--allow-empty",
+        "-q",
+        "-m",
+        "root",
+    )
+    commit = _git(repo, "rev-parse", "HEAD")
+    object_path = repo / ".git" / "objects" / commit[:2] / commit[2:]
+    object_path.rename(object_path.with_suffix(".missing"))
+    forge = LocalForge(_Database(str(repo / ".git")))
+
+    with pytest.raises(GitHubUnavailable):
+        refs.branch_sha(forge, "token", REPO, "main")
 
 
 def test_compare_merge_base_counts_status_and_files(local_repo):

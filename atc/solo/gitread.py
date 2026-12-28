@@ -26,7 +26,7 @@ _FIXED_ARGUMENTS = {
 }
 _NOT_FOUND = re.compile(
     rb"unknown (?:object|revision)|not a valid object|invalid object name|"
-    rb"bad object|bad file|does not exist in|exists on disk, but not in|"
+    rb"bad object|does not exist in|exists on disk, but not in|"
     rb"needed a single revision",
     re.IGNORECASE,
 )

@@ -7,7 +7,7 @@ import re
 
 import httpx
 
-from atc.github.client import GitHubError
+from atc.github.client import GitHubError, GitHubUnavailable
 from atc.solo import gitread
 from atc.solo.ops import op
 
@@ -31,10 +31,23 @@ def _directory(forge, repo: str) -> str:
 
 def _resolve_commit(directory: str, ref: str) -> str:
     gitread.validate(ref)
-    candidate = ref if _SHA.fullmatch(ref) else f"refs/heads/{ref}"
-    return (
-        gitread.run(directory, "rev-parse", f"{candidate}^{{commit}}").decode().strip()
-    )
+    is_sha = _SHA.fullmatch(ref) is not None
+    candidate = ref if is_sha else f"refs/heads/{ref}"
+    if not is_sha:
+        expected = b"\t" + candidate.encode()
+        refs = gitread.run(directory, "for-each-ref", candidate).splitlines()
+        if not any(line.endswith(expected) for line in refs):
+            raise GitHubError(404, "local git branch")
+    try:
+        return (
+            gitread.run(directory, "rev-parse", f"{candidate}^{{commit}}")
+            .decode()
+            .strip()
+        )
+    except GitHubError as exc:
+        if not is_sha and exc.status == 404:
+            raise GitHubUnavailable(0, "local git branch") from exc
+        raise
 
 
 def _branch_sha(forge, repo: str, branch: str) -> str:
@@ -54,6 +67,17 @@ def _tree_entry(raw: bytes, name: str, hash_bytes: int) -> tuple[bytes, str] | N
     return None
 
 
+def _read_object(
+    directory: str, kind: str, object_sha: str, cap: int | None = None
+) -> bytes:
+    try:
+        return gitread.run(directory, "cat-file", kind, object_sha, cap=cap)
+    except GitHubUnavailable:
+        raise
+    except GitHubError as exc:
+        raise GitHubUnavailable(0, f"local git {kind}") from exc
+
+
 def _blob_sha(directory: str, ref: str, path: str) -> str | None:
     root = _resolve_commit(directory, ref)
     hash_bytes = len(root) // 2
@@ -63,14 +87,12 @@ def _blob_sha(directory: str, ref: str, path: str) -> str | None:
         tree = root
         parents: list[str] = []
         for index, part in enumerate(parts):
-            entry = _tree_entry(
-                gitread.run(directory, "cat-file", "tree", tree), part, hash_bytes
-            )
+            entry = _tree_entry(_read_object(directory, "tree", tree), part, hash_bytes)
             if entry is None:
                 return None
             mode, object_sha = entry
             if mode == b"120000":
-                target = gitread.run(directory, "cat-file", "blob", object_sha).decode(
+                target = _read_object(directory, "blob", object_sha).decode(
                     "utf-8", errors="surrogateescape"
                 )
                 if target.startswith("/"):
@@ -97,7 +119,7 @@ def _read_blob(directory: str, ref: str, path: str, cap: int | None = None):
     object_sha = _blob_sha(directory, ref, path)
     if object_sha is None:
         return None
-    return gitread.run(directory, "cat-file", "blob", object_sha, cap=cap)
+    return _read_object(directory, "blob", object_sha, cap=cap)
 
 
 @op("queries.repo_file")
