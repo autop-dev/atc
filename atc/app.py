@@ -125,12 +125,6 @@ def create_app(
                                 solo_mutations_ready, lambda: _run_timers(services)
                             )
                         ),
-                        asyncio.create_task(
-                            _run_after_solo_bootstrap(
-                                solo_mutations_ready,
-                                lambda: _run_webhook_recovery(services),
-                            )
-                        ),
                     ]
                 )
             else:
@@ -294,8 +288,9 @@ def create_app(
             )
         return JSONResponse({"status": "ready", **_identity()})
 
-    app.include_router(oauth.router)
-    app.include_router(webhooks.router)
+    if settings.profile != "solo":
+        app.include_router(oauth.router)
+        app.include_router(webhooks.router)
     app.include_router(v1.router)
     app.include_router(v1_admin.router)
     app.include_router(v1_runners.router)
