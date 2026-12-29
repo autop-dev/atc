@@ -6,7 +6,7 @@ from typing import Any
 
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import redact_text
-from atc.solo import gitops, gitread
+from atc.solo import events, gitops, gitread
 from atc.solo.issues import _actor, _repo
 from atc.solo.ops import op
 from atc.solo.pulls import _payload
@@ -18,7 +18,7 @@ _STATES = {
 }
 
 
-def _review(row: Any) -> dict[str, Any]:
+def _review(row: Any, repo: str, number: int) -> dict[str, Any]:
     return {
         "id": row["id"],
         "state": row["state"],
@@ -26,6 +26,7 @@ def _review(row: Any) -> dict[str, Any]:
         "commit_id": row["commit_id"],
         "user": {"login": row["author"]},
         "submitted_at": row["submitted_at"].isoformat(),
+        "html_url": f"https://solo.invalid/{repo}/pull/{number}#pullrequestreview-{row['id']}",
     }
 
 
@@ -47,7 +48,8 @@ def post_review(forge, client, token, repo, number, *, commit_id, event, body):
         raise GitHubError(422, "POST /repos/{repo}/pulls/{number}/reviews")
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        _payload(conn, repo_id, repo, number)
+        pull = _payload(conn, repo_id, repo, number, lock=True)
+        actor = _actor(forge, token)
         row = conn.execute(
             "INSERT INTO forge_reviews "
             "(repo_id, number, state, body, commit_id, author) "
@@ -59,10 +61,13 @@ def post_review(forge, client, token, repo, number, *, commit_id, event, body):
                 state,
                 redact_text(body, max_len=len(body) + 1),
                 commit_id,
-                _actor(token),
+                actor,
             ),
         ).fetchone()
-        return _review(row)
+        posted = _review(row, repo, number)
+        payload = events.review_payload(posted, pull, actor)
+        events.record(conn, repo_id, "pull_request_review", "submitted", payload)
+        return posted
 
 
 @op("pulls.reviews")
@@ -75,14 +80,14 @@ def reviews(forge, client, token, repo, number):
             "FROM forge_reviews WHERE repo_id = %s AND number = %s ORDER BY id",
             (repo_id, number),
         ).fetchall()
-        return [_review(row) for row in rows]
+        return [_review(row, repo, number) for row in rows]
 
 
 @op("pulls.review")
 def review(forge, client, token, repo, number, review_id):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        return _review(_one(conn, repo_id, number, review_id))
+        return _review(_one(conn, repo_id, number, review_id), repo, number)
 
 
 @op("pulls.review_comments")
