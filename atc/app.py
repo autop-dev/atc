@@ -291,6 +291,10 @@ def create_app(
     if settings.profile != "solo":
         app.include_router(oauth.router)
         app.include_router(webhooks.router)
+    else:
+        from atc.api import v1_solo
+
+        app.include_router(v1_solo.router)
     app.include_router(v1.router)
     app.include_router(v1_admin.router)
     app.include_router(v1_runners.router)
