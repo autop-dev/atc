@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import textwrap
@@ -164,3 +165,31 @@ def test_undone_drops_the_codex_shim_beside_the_job_dir(tmp_path):
     }
 
     assert undone(env)["PATH"] == os.pathsep.join([str(unrelated), "/usr/bin"])
+
+
+def _runner_seen_by_a_worker(env):
+    """RUNNER_CHECKOUT as an xdist worker sees it: imported twice, scrubbed once."""
+    show = "from tests.conftest import RUNNER_CHECKOUT as r; print(r)"
+    controller = (
+        "import os, subprocess, sys; import tests.conftest; "
+        "assert 'AUTOP_READ_REPO_RUNNER' not in os.environ; "
+        f"subprocess.run([sys.executable, '-c', {show!r}], check=True)"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", controller],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+
+
+def test_the_jobs_pinned_runner_checkout_reaches_an_xdist_worker(tmp_path):
+    env = dict(os.environ)
+    env.pop("PYTEST_ATC_RUNNER_CHECKOUT", None)
+    sibling = pathlib.Path(__file__).resolve().parents[2] / "runner"
+
+    assert _runner_seen_by_a_worker(env) == str(sibling)
+
+    env["AUTOP_READ_REPO_RUNNER"] = str(tmp_path / "pinned")
+    assert _runner_seen_by_a_worker(env) == str(tmp_path / "pinned")

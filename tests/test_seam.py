@@ -2,16 +2,16 @@
 
 Everything real except GitHub and the agent CLI: the plane is this app (the
 real routes, store and plane-actions outbox against PostgreSQL), GitHub is
-the in-process fake, and the runner is the sibling `runner` checkout's own
-code — `PlaneClient`, `Worker`, the lease session with its heartbeat thread,
-the per-job token broker behind the `gh` shim and git credential helper, and
-the `pr_review` / `implement` executors — talking HTTP to the app through the
+the in-process fake, and the runner is a real `runner` checkout's own code
+(the one an Autop job pins, else the sibling clone: `RUNNER_CHECKOUT`) —
+`PlaneClient`, `Worker`, the lease session with its heartbeat thread, the
+per-job token broker behind the `gh` shim and git credential helper, and the
+`pr_review` / `implement` executors — talking HTTP to the app through the
 test client's transport. The agent CLI is a script (a scripted reviewer; a
 coder that commits, pushes to a local bare origin and opens a PR through the
 `gh` shim), as in the runner's own executor tests.
 
-Skipped when the runner checkout is not next to this repo (CI checks out
-`atc` alone).
+Skipped when there is no runner checkout (CI checks out `atc` alone).
 """
 
 from __future__ import annotations
@@ -32,11 +32,11 @@ import pytest
 
 from atc.api import runner_v1
 from atc.protocol import PROTOCOL_MIN, negotiate
+from tests.conftest import RUNNER_CHECKOUT as RUNNER
 from tests.conftest import requires_db
 from tests.harness import PUBLIC
 from tests.world import SHA, World
 
-RUNNER = pathlib.Path(__file__).resolve().parents[2] / "runner"
 if (RUNNER / "autop_runner").is_dir() and str(RUNNER) not in sys.path:
     sys.path.insert(0, str(RUNNER))
 
@@ -136,6 +136,17 @@ sys.stdout.write(out)
 @pytest.fixture(autouse=True)
 def fast_poll(monkeypatch):
     monkeypatch.setattr(runner_v1, "CLAIM_POLL_SECONDS", 0.05)
+
+
+@pytest.fixture(autouse=True)
+def claude_json(monkeypatch, tmp_path):
+    """Never touch the developer's real ~/.claude.json: the runner trusts each
+    worktree there through one shared temp file, so parallel runs also collide."""
+    from autop_runner.executor import runtime_prep
+
+    path = tmp_path / "claude.json"
+    monkeypatch.setattr(runtime_prep, "CLAUDE_JSON", path)
+    return path
 
 
 def _script(path: pathlib.Path, body: str) -> pathlib.Path:
@@ -421,7 +432,7 @@ def test_a_webhook_review_runs_on_the_runner_and_posts_once(api, tmp_path):
 
 
 def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(
-    api, tmp_path, monkeypatch, request
+    api, tmp_path, monkeypatch, request, claude_json
 ):
     from autop_runner.config import RunnerConfig
     from autop_runner.executor import publication
@@ -497,6 +508,7 @@ def test_a_p0_issue_becomes_a_ready_pr_with_its_card_moved(
     worker.execute(job)
     assert world.state(job["job_id"])["state"] == "succeeded"
     assert _git(origin, "rev-parse", "feat/issue-7")  # the push reached origin
+    assert str(clone) in json.loads(claude_json.read_text())["projects"]
     pull = fake.pulls[("acme/app", 40)]
     assert pull["draft"] is False
     ready = [w for w in fake.writes if w["what"] == "ready" and w["number"] == 40]
