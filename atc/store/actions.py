@@ -41,6 +41,9 @@ MAX_ATTEMPTS = 6
 MAX_EXHAUSTED_REARMS = 3
 # Longer than any one GitHub request (the client's timeout is 20 s).
 EXHAUSTED_HANDOFF_DELAY_SECONDS = 60
+# The reaction that tells a person their comment was seen. Claimed before older
+# rows: behind a backlog it would arrive with the reply it exists to precede.
+COMMENT_ACK = "comment_ack"
 SKIP_CAUSE = {"failed": "failed", "skipped": "was skipped"}
 
 
@@ -288,11 +291,11 @@ def claim_due(
                 SELECT 1 FROM plane_actions b
                 WHERE b.workspace_id = a.workspace_id AND b.group_key = a.group_key
                   AND b.seq < a.seq AND b.state IN ('pending', 'running'))
-            ORDER BY a.id
+            ORDER BY (a.kind = %s) DESC, a.id
             LIMIT %s
             FOR UPDATE OF a SKIP LOCKED
             """,
-            (limit,),
+            (COMMENT_ACK, limit),
         ).fetchall()
         claimed = []
         for row in rows:

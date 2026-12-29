@@ -26,6 +26,9 @@ functions whose GitHub effect each one reproduces:
   optional reviewer request; a label failure after the explanation retries
   only the label (the core's partial hand-off record is this row's result);
 * `reaction` — `gh_status.add_reaction` (best effort, as in the core);
+* `comment_ack` — `eyes` on an accepted `@autop` comment (control spec 074),
+  claimed before older rows; best effort, and skipped for an author without
+  write access (never answer strangers) or a repository work cannot run on;
 * `reviewers` — `_request_obligatory_reviewers` (best effort); with
   `designated_fallback` (the round cap's hand-off, spec 040) an empty list
   falls back to the automerge target's designated human, and the request
@@ -132,13 +135,14 @@ from atc import (
 from atc.db import Rejected, StateStoreError
 from atc.flows import (
     ci_rerun,
+    comment_guard,
     comment_recovery,
     human_followup_gate,
     implement_holds,
     pr_linkage,
     review_context,
 )
-from atc.github import board, issues, pulls, repo_auth
+from atc.github import board, issues, pulls, reads, repo_auth
 from atc.github.board import BoardError
 from atc.github.client import GitHubError, GitHubRefused, GitHubUnavailable
 from atc.services import Services
@@ -156,13 +160,23 @@ SOLO_NO_EFFECT = frozenset(
 # Cosmetic by contract in the core (gh_status "must never disturb a job"):
 # a failure is recorded as done-with-a-note and never blocks its group.
 BEST_EFFORT = frozenset(
-    {"reaction", "unreact", "reviewers", "card", "status", "board_item", "board_add"}
+    {
+        "reaction",
+        "unreact",
+        store.COMMENT_ACK,
+        "reviewers",
+        "card",
+        "status",
+        "board_item",
+        "board_add",
+    }
 )
 NEW_WORK = frozenset(
     {
         "merge_consider",
         "epic_automerge",
         "enqueue",
+        store.COMMENT_ACK,
         "audit_report",
         "audit_file",
         "audit_summary",
@@ -1355,6 +1369,17 @@ def _setup_pr(ctx: _Context, a: store.Action) -> dict[str, Any]:
     return setup_actions.write_pr(ctx, a)
 
 
+def _comment_ack(ctx: _Context, a: store.Action) -> dict[str, Any]:
+    with ctx.svc.database().transaction() as conn:
+        if not comment_guard.covered(conn, int(a.repo_id or 0)):
+            raise _Skip("not every Autop App covers the repository")
+    if not reads.has_write_access(
+        ctx.svc.github, ctx.token, ctx.repo, str(a.payload["author"]), strict=True
+    ):
+        raise _Skip("the comment author has no write access")
+    return _reaction(ctx, a)
+
+
 def _comment_advance(ctx: _Context, a: store.Action) -> dict[str, Any]:
     return comment_recovery.advance(ctx.svc, a)
 
@@ -1374,6 +1399,7 @@ HANDLERS: dict[str, Callable[[_Context, store.Action], dict[str, Any]]] = {
     "retro_file": lambda ctx, a: _retro_file(ctx, a),
     "incident_task": lambda ctx, a: _incident_task(ctx, a),
     "comment_once": _comment_once,
+    store.COMMENT_ACK: _comment_ack,
     "comment_advance": _comment_advance,
     "deploy_gate_comment": _deploy_gate_comment,
     "release_status": _release_status,
