@@ -21,6 +21,7 @@ Due times and a per-project run lease live in `project_runtime_state`
 (`state_key = 'sweep'`), so two plane processes never sweep one project at
 once and a crashed sweep is retried after its lease. Every step is guarded:
 a failure is logged by type and the tick moves on.
+Solo omits steps 2, 3 and 6, including the coverage refresh inside step 2.
 """
 
 from __future__ import annotations
@@ -286,6 +287,7 @@ class Timers:
 
     def tick(self, svc: Services, now: dt.datetime | None = None) -> dict[str, Any]:
         now = now or dt.datetime.now(dt.UTC)
+        solo = svc.settings.profile == "solo"
         out: dict[str, Any] = {}
         for name, step in (
             ("reconciled", lambda: reconcile.resolve(svc)),
@@ -297,6 +299,8 @@ class Timers:
             ("runner_release", lambda: self._release_poll(svc, now)),
             ("memory", lambda: self._memory(now)),
         ):
+            if solo and name in {"sweep", "retros", "runner_release"}:
+                continue
             try:
                 out[name] = step()
             except (StateStoreError, GitHubError, Rejected) as exc:
