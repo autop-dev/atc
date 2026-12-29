@@ -154,6 +154,9 @@ log = logging.getLogger("atc.actions")
 
 NEEDS_HUMAN = "needs-human"
 MARKER = "<!-- autop -->"
+SOLO_NO_EFFECT = frozenset(
+    {"board_add", "board_item", "card", "reviewers", "reaction", "unreact"}
+)
 # Cosmetic by contract in the core (gh_status "must never disturb a job"):
 # a failure is recorded as done-with-a-note and never blocks its group.
 BEST_EFFORT = frozenset(
@@ -1441,6 +1444,9 @@ def _exhausted_hand_off(action: store.Action):
 def execute(svc: Services, action: store.Action) -> str:
     """Run one claimed action and record its outcome; returns the state."""
     db = svc.database()
+    if action.kind in SOLO_NO_EFFECT and svc.settings.profile == "solo":
+        store.finish(db, action, "done", result={"note": "no local effect"})
+        return "done"
     handler = HANDLERS.get(action.kind)
     # New-work publications that fail for good hand off their owning target.
     gave_up = _failure_hand_off(action)

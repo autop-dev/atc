@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.github.dispatch import local
 from atc.redact import redact_text
 
 # The core's STATUS_CONTEXT ("Autopilot") and gh_status._CONTEXT_LABEL, named
@@ -36,6 +37,7 @@ def status_context(kind: str) -> str:
     return f"{STATUS_CONTEXT} / {_CONTEXT_LABEL.get(kind, kind)}"
 
 
+@local
 def issue(client: GitHubClient, token: str, repo: str, number: int) -> dict[str, Any]:
     """An issue or PR's issue view (labels, state). Raises on any failure: a
     caller that decides from labels must fail closed (the core's strict
@@ -101,6 +103,7 @@ def issues_page(
     ).json()
 
 
+@local
 def hold_issue(client: GitHubClient, token: str, path: str) -> Any:
     return client.request(
         "GET",
@@ -110,6 +113,7 @@ def hold_issue(client: GitHubClient, token: str, path: str) -> Any:
     ).json()
 
 
+@local
 def hold_dependencies(client: GitHubClient, token: str, path: str, page: int) -> Any:
     return client.request(
         "GET",
@@ -128,6 +132,7 @@ def label_names(payload: dict[str, Any]) -> set[str]:
     }
 
 
+@local
 def add_labels(
     client: GitHubClient, token: str, repo: str, number: int, labels: list[str]
 ) -> None:
@@ -141,6 +146,7 @@ def add_labels(
     )
 
 
+@local
 def remove_label(
     client: GitHubClient, token: str, repo: str, number: int, label: str
 ) -> None:
@@ -159,6 +165,7 @@ def remove_label(
             raise
 
 
+@local
 def comment(
     client: GitHubClient, token: str, repo: str, number: int, body: str
 ) -> dict[str, Any]:
@@ -188,6 +195,7 @@ def find_comment(
     return None
 
 
+@local
 def _own_comments(
     client: GitHubClient, token: str, repo: str, number: int, author: str
 ) -> list[dict[str, Any]]:
@@ -249,6 +257,7 @@ def edit_comment(
     ).json()
 
 
+@local
 def status_state(
     client: GitHubClient, token: str, repo: str, sha: str, *, context: str
 ) -> str:
@@ -267,6 +276,7 @@ def status_state(
     return ""
 
 
+@local
 def set_status(
     client: GitHubClient,
     token: str,
@@ -629,6 +639,7 @@ def request_reviewers(
     return True
 
 
+@local
 def close_issue(
     client: GitHubClient, token: str, repo: str, number: int, reason: str = "completed"
 ) -> None:
@@ -642,6 +653,7 @@ def close_issue(
     )
 
 
+@local
 def ensure_label(
     client: GitHubClient,
     token: str,
@@ -679,6 +691,7 @@ def ensure_label(
         )
 
 
+@local
 def create_issue(
     client: GitHubClient,
     token: str,
@@ -725,6 +738,7 @@ def add_assignees(
     ]
 
 
+@local
 def edit_body(
     client: GitHubClient, token: str, repo: str, number: int, body: str
 ) -> None:
@@ -738,6 +752,7 @@ def edit_body(
     )
 
 
+@local
 def blocked_by(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[dict[str, Any]]:

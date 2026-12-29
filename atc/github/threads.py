@@ -15,6 +15,7 @@ from typing import Any
 
 from atc.github import pulls
 from atc.github.client import GitHubClient, GitHubError
+from atc.github.dispatch import local
 
 log = logging.getLogger("atc.github.threads")
 
@@ -84,6 +85,7 @@ def _comment_page(page: Any):
     return parsed, info
 
 
+@local
 def review_thread_details(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[dict[str, Any]] | None:

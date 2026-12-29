@@ -3,6 +3,17 @@
 Dated decisions taken while implementing issues in this repository. Design
 decisions for a pinned spec live with that spec in `autop-dev/control`.
 
+## Issue #88 — keep local-forge migration history append-only
+
+### 2026-12-28 — Number the events migration 0032
+
+The pinned US7 tasks call the events migration `0031_forge_events.sql`, but the
+assigned integration base already contains US6 as
+`0031_forge_reviews.sql`. Add the events table as `0032_forge_events.sql`
+instead of renaming or replacing the applied review migration. The schema and
+all US7 behavior remain exactly as pinned; only the collision-free migration
+number differs.
+
 ## Issue #25 — order revocation cleanup across workspace access kinds
 
 ### 2026-12-12 — Use one workspace order for membership and Viewer cleanup

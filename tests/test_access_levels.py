@@ -40,7 +40,7 @@ def _callback(api, login: str):
 
 def test_upgrade_backfills_levels_and_me_uses_stored_level(api, scratch_url):
     migrations = load_migrations()
-    migrate(scratch_url, migrations=migrations[:-1])
+    migrate(scratch_url, migrations=migrations[:26])
     with psycopg.connect(scratch_url) as conn:
         conn.execute(
             "INSERT INTO tenants (github_user_id, login) VALUES (%s, 'operator')",
@@ -50,7 +50,7 @@ def test_upgrade_backfills_levels_and_me_uses_stored_level(api, scratch_url):
             "INSERT INTO tenants (github_user_id, login) VALUES (42, 'member')"
         )
 
-    assert migrate(scratch_url) == [27]
+    assert migrate(scratch_url, migrations=migrations[:27]) == [27]
     with psycopg.connect(scratch_url) as conn:
         levels = conn.execute(
             "SELECT github_user_id, access_level FROM tenants ORDER BY github_user_id"

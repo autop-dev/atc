@@ -16,7 +16,9 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from atc.github import issues
 from atc.github.client import GitHubClient, GitHubError, GitHubUnavailable
+from atc.github.dispatch import local
 
 STATUS_PREFIX = "Autop / "
 
@@ -46,6 +48,7 @@ def rate_limit(client: GitHubClient, token: str) -> dict[str, Any]:
     ).json()
 
 
+@local
 def issue_parent(client: GitHubClient, token: str, repo: str, number: int) -> Any:
     return client.request(
         "GET",
@@ -67,12 +70,7 @@ def parent_reference(payload: Any) -> str | None:
 def named_parent(client, token: str, repo: str, number: int, payload=None):
     if payload is None:
         try:
-            payload = client.request(
-                "GET",
-                f"/repos/{repo}/issues/{number}",
-                bearer=token,
-                what="GET /repos/{repo}/issues/{number}",
-            ).json()
+            payload = issues.issue(client, token, repo, number)
         except ValueError:
             raise GitHubError(200, "an unreadable issue payload") from None
     return parent_reference(payload)
@@ -99,6 +97,7 @@ query Rollup($owner: String!, $name: String!, $number: Int!) {
 """.strip()
 
 
+@local
 def checks_state(
     client: GitHubClient, token: str, repo: str, pr: int, head_sha: str
 ) -> str:
@@ -179,6 +178,7 @@ def checks_state(
     return "pending" if pending else "success"
 
 
+@local
 def has_write_access(
     client: GitHubClient, token: str, repo: str, login: str, *, strict: bool = False
 ) -> bool:
@@ -229,18 +229,18 @@ def root_epic(
     cur_repo, cur_issue, found, current = repo, issue, None, payload
     for _ in range(3):
         try:
-            parent = client.request(
-                "GET",
-                f"/repos/{cur_repo}/issues/{int(cur_issue)}/parent",
-                what="GET /repos/{repo}/issues/{number}/parent",
-                bearer=(
+            parent = issue_parent(
+                client,
+                (
                     relations
                     if relations is not None
                     else token(cur_repo)
                     if callable(token)
                     else token
                 ),
-            ).json()
+                cur_repo,
+                int(cur_issue),
+            )
         except GitHubError as exc:
             if strict and exc.status == 404:
                 repo_token = token(cur_repo) if callable(token) else token
@@ -313,6 +313,7 @@ def sub_issues(
         return None
 
 
+@local
 def pr_for_branch(
     client: GitHubClient, token: str, repo: str, branch: str, *, strict: bool = False
 ) -> int | None:
@@ -337,6 +338,7 @@ def pr_for_branch(
     return None
 
 
+@local
 def branch_head(client: GitHubClient, token: str, repo: str, branch: str) -> str | None:
     """The remote head of `branch`: its SHA, "" when GitHub says it does not
     exist, None when unreadable. The plane's view of the one git fact of the
@@ -358,6 +360,7 @@ def branch_head(client: GitHubClient, token: str, repo: str, branch: str) -> str
     return sha.lower() if re.fullmatch(r"[0-9a-fA-F]{40,64}", sha) else None
 
 
+@local
 def pushed_only_by(
     client: GitHubClient,
     token: str,

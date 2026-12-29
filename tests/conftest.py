@@ -49,9 +49,25 @@ def undone(env: Mapping[str, str]) -> dict[str, str]:
             )
         )
 
+    # The Codex executor adds a second shim dir, `autop-codex-*/bin`, beside the
+    # job dir; its `git` execs the job's shim by absolute path, so stripping the
+    # job dir alone still leaves every fixture push guarded.
+    temp_root = os.path.dirname(real_job_dir)
+
+    def codex_shim(path: str) -> bool:
+        bin_dir = os.path.realpath(path)
+        parent = os.path.dirname(bin_dir)
+        return (
+            os.path.basename(bin_dir) == "bin"
+            and os.path.basename(parent).startswith("autop-codex-")
+            and os.path.dirname(parent) == temp_root
+        )
+
     if "PATH" in clean:
         clean["PATH"] = os.pathsep.join(
-            path for path in clean["PATH"].split(os.pathsep) if not under_job_dir(path)
+            path
+            for path in clean["PATH"].split(os.pathsep)
+            if not under_job_dir(path) and not codex_shim(path)
         )
     if "GIT_EXEC_PATH" in clean and under_job_dir(clean["GIT_EXEC_PATH"]):
         del clean["GIT_EXEC_PATH"]
@@ -161,6 +177,7 @@ _TENANT_TABLES = (
     "escalations, policy_holds, reservations, job_events, locks, leases, attempts, "
     "jobs, runner_capabilities, runner_credentials, runners, project_repos, "
     "projects, workspace_orgs, webhook_redeliveries, webhook_deliveries, "
+    "forge_events, forge_reviews, forge_labels, forge_items, forge_repos, "
     "installation_repos, "
     "github_repos, app_installations, github_accounts, sessions, oauth_states, "
     "workspace_viewers, workspaces, tenants, waitlist, plane_facts, runner_load_samples"

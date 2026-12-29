@@ -18,6 +18,7 @@ from typing import Any
 
 from atc.github import issues
 from atc.github.client import GitHubClient, GitHubError
+from atc.github.dispatch import local
 
 # The files endpoint returns at most 3,000 records; a response at that ceiling
 # is indistinguishable from a truncated one (the core's `_changed_files`).
@@ -123,6 +124,7 @@ def _response_json(response: Any, what: str) -> Any:
         raise GitHubError(502, f"{what} (malformed response)") from None
 
 
+@local
 def pull(
     client: GitHubClient,
     token: str,
@@ -164,6 +166,7 @@ def check_runs(client: GitHubClient, token: str, repo: str, sha: str) -> Any:
     ).json()
 
 
+@local
 def create_pull(
     client: GitHubClient,
     token: str,
@@ -173,22 +176,27 @@ def create_pull(
     body: str,
     head: str,
     base: str,
+    draft: bool = False,
 ) -> dict[str, Any]:
     """Open one pull request. Labels and closing links are deliberately absent."""
     what = "POST /repos/{repo}/pulls"
+    payload: dict[str, Any] = {"title": title, "body": body, "head": head, "base": base}
+    if draft:
+        payload["draft"] = True
     return _response_json(
         client.request(
             "POST",
             f"/repos/{repo}/pulls",
             what=what,
             bearer=token,
-            json={"title": title, "body": body, "head": head, "base": base},
+            json=payload,
             ok=(201,),
         ),
         what,
     )
 
 
+@local
 def open_by_head(
     client: GitHubClient, token: str, repo: str, head: str
 ) -> dict[str, Any] | None:
@@ -258,6 +266,7 @@ def release_pull(
     }, ""
 
 
+@local
 def changed_files(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[str] | None:
@@ -275,6 +284,7 @@ def changed_files(
     return sorted(set(names))
 
 
+@local
 def reviews(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[dict[str, Any]]:
@@ -285,6 +295,7 @@ def reviews(
     )
 
 
+@local
 def review_comments(
     client: GitHubClient,
     token: str,
@@ -299,6 +310,7 @@ def review_comments(
     )
 
 
+@local
 def issue_comments(
     client: GitHubClient, token: str, repo: str, number: int
 ) -> list[dict[str, Any]]:
@@ -309,6 +321,7 @@ def issue_comments(
     )
 
 
+@local
 def compare(
     client: GitHubClient, token: str, repo: str, base: str, head: str
 ) -> dict[str, Any]:
@@ -320,6 +333,7 @@ def compare(
     ).json()
 
 
+@local
 def commit(client: GitHubClient, token: str, repo: str, sha: str) -> dict[str, Any]:
     """One commit, used when the plane must prove its exact parent graph."""
     return client.request(
@@ -345,6 +359,7 @@ def update_branch(
     )
 
 
+@local
 def set_base(
     client: GitHubClient, token: str, repo: str, number: int, base: str
 ) -> None:
@@ -359,6 +374,7 @@ def set_base(
     )
 
 
+@local
 def post_review(
     client: GitHubClient,
     token: str,
@@ -381,6 +397,7 @@ def post_review(
     ).json()
 
 
+@local
 def post_comment(
     client: GitHubClient, token: str, repo: str, number: int, body: str
 ) -> dict[str, Any]:
@@ -394,6 +411,7 @@ def post_comment(
     ).json()
 
 
+@local
 def add_labels(
     client: GitHubClient, token: str, repo: str, number: int, labels: list[str]
 ) -> None:
@@ -442,6 +460,7 @@ mutation Ready($id: ID!) {
 """.strip()
 
 
+@local
 def mark_ready(client: GitHubClient, token: str, node_id: str) -> None:
     """Draft → ready. REST has no endpoint for this transition."""
     client.graphql(
@@ -477,6 +496,7 @@ mutation LinkIssue($issue: ID!, $pr: ID!) {
 """.strip()
 
 
+@local
 def native_links(
     client: GitHubClient, token: str, repo: str, issue: int
 ) -> tuple[str, list[dict[str, Any]], bool] | None:
@@ -529,6 +549,7 @@ def native_links(
     return issue_id, links, False
 
 
+@local
 def add_native_link(
     client: GitHubClient, token: str, issue_id: str, pr_id: str
 ) -> None:
@@ -562,6 +583,7 @@ def labels_of(pull_payload: dict[str, Any]) -> set[str]:
     }
 
 
+@local
 def review(
     client: GitHubClient, token: str, repo: str, number: int, review_id: int
 ) -> dict[str, Any]:
@@ -573,6 +595,7 @@ def review(
     ).json()
 
 
+@local
 def review_comment(
     client: GitHubClient, token: str, repo: str, comment_id: int
 ) -> dict[str, Any]:
@@ -584,6 +607,7 @@ def review_comment(
     ).json()
 
 
+@local
 def issue_comment(
     client: GitHubClient, token: str, repo: str, comment_id: int
 ) -> dict[str, Any]:
@@ -595,6 +619,7 @@ def issue_comment(
     ).json()
 
 
+@local
 def failing_checks(client: GitHubClient, token: str, repo: str, sha: str) -> str:
     """Bounded failure evidence for one head (the core's
     `_failing_check_excerpt`: `name: STATE link` per failing check), read as

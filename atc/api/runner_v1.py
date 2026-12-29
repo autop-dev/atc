@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
 import time
 from typing import Any, Literal
 
@@ -77,6 +78,7 @@ from atc.store.runners import (
 )
 
 router = APIRouter(prefix="/api/runner/v1")
+log = logging.getLogger(__name__)
 
 CREDENTIAL_PREFIX = "autop_runner_"
 ENROLLMENT_PREFIX = "autop_enroll_"
@@ -783,10 +785,11 @@ def _finish(
         outcome,
         detail,
     )
+    leases = LeaseStore(svc.database(), lease_identity.workspace_id)
     with authoring.spec_read(
         svc, lease_identity.workspace_id, job_id, outcome, body.outcome
     ):
-        state = LeaseStore(svc.database(), lease_identity.workspace_id).finish(
+        state = leases.finish(
             job_id,
             body.attempt_id,
             body.epoch,
@@ -797,6 +800,16 @@ def _finish(
             effect_free=body.effect_free,
             settle=outcomes.settle_hook,
         )
+    after_settle = getattr(svc.github, "after_settle", None)
+    if after_settle is not None:
+        try:
+            after_settle(svc, leases.get_job(job_id))
+        except Exception as exc:  # noqa: BLE001 -- retry observation at the next settle
+            log.warning(
+                "Post-settle observation failed for job %s: %s",
+                job_id,
+                type(exc).__name__,
+            )
     # The plane actions the report planned run after the response (D44).
     background.add_task(actions.run_due, svc)
     return {"job_state": state}

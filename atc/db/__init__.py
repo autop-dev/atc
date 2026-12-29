@@ -57,6 +57,7 @@ class Database:
         from atc.db.migrate import expected_revision
 
         self.timeout = timeout
+        self._dsn = dsn
         self._expected = expected_revision()
         self._versions = frozenset(self._expected)
         self._accepting_work = False
@@ -80,6 +81,18 @@ class Database:
 
     def close(self) -> None:
         self._pool.close()
+
+    @contextlib.contextmanager
+    def isolated_session(self) -> Iterator[Any]:
+        """A verified session for locks held across pooled transactions."""
+        with psycopg.connect(
+            self._dsn,
+            autocommit=True,
+            connect_timeout=max(1, int(self.timeout)),
+            row_factory=dict_row,
+        ) as connection:
+            self._verify_versions(connection)
+            yield connection
 
     @contextlib.contextmanager
     def transaction(self, *, verify_revision: bool = True) -> Iterator[Any]:
