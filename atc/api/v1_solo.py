@@ -41,13 +41,15 @@ class TaskCreate(BaseModel):
     body: str
 
 
-def _project_repo(conn: Any, scope: Scope, project_id: str, repo_id: int) -> str:
+def _project_repo(
+    conn: Any, scope: Scope, project_id: str, repo_id: int
+) -> tuple[str, str]:
     scope.require_project(project_id)
     if not valid_uuid(project_id):
         raise NotFound("project does not exist")
     repo = conn.execute(
         """
-        SELECT r.full_name FROM project_repos pr
+        SELECT r.full_name, p.status FROM project_repos pr
         JOIN projects p ON p.workspace_id = pr.workspace_id AND p.id = pr.project_id
         JOIN workspace_orgs o ON o.workspace_id = p.workspace_id AND o.account_id = p.account_id
         JOIN github_repos r ON r.id = pr.repo_id AND r.account_id = p.account_id
@@ -60,7 +62,7 @@ def _project_repo(conn: Any, scope: Scope, project_id: str, repo_id: int) -> str
     ).fetchone()
     if repo is None:
         raise NotFound("repository does not exist")
-    return repo["full_name"]
+    return repo["full_name"], repo["status"]
 
 
 @router.post("", status_code=201)
@@ -79,7 +81,9 @@ def create_task(
 
     svc = scope.ctx.svc
     with svc.database().transaction() as conn:
-        repo = _project_repo(conn, scope, project_id, body.repo_id)
+        repo, status = _project_repo(conn, scope, project_id, body.repo_id)
+        if status != "active":
+            raise Rejected("the project is paused")
         issue = issues.create_issue_in(
             conn,
             body.repo_id,

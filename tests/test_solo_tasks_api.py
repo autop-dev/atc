@@ -85,6 +85,32 @@ def test_create_task_stores_labels_author_and_returns_number(api, solo):
     }
 
 
+def test_paused_project_refuses_task_creation_without_writes(api, solo, db):
+    client, path, payload = api
+    _, project, repo_id, *_ = solo
+    created = client.post(path, json=payload)
+    assert created.status_code == 201
+    number = created.json()["number"]
+    WorkspaceStore(db, project.workspace_id).update_project(project.id, status="paused")
+
+    refused = client.post(path, json={**payload, "title": "Refused task"})
+    assert refused.status_code == 422
+    assert refused.json() == {"detail": "the project is paused"}
+
+    state = client.get(f"{path}/{repo_id}/{number}")
+    assert state.status_code == 200
+    assert state.json()["task"]["title"] == payload["title"]
+    with db.transaction() as conn:
+        items = conn.execute(
+            "SELECT number FROM forge_items WHERE repo_id = %s", (repo_id,)
+        ).fetchall()
+        events = conn.execute(
+            "SELECT event, action FROM forge_events WHERE repo_id = %s", (repo_id,)
+        ).fetchall()
+    assert items == [{"number": number}]
+    assert events == [{"event": "issues", "action": "opened"}]
+
+
 def test_state_has_task_change_reviews_and_approved_sha(api, solo, linked):
     path, number = linked
     head = solo[-1]
