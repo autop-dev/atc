@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from atc.db import Database
 from atc.github.client import GitHubError
 from atc.solo import ops
+
+if TYPE_CHECKING:
+    from atc.services import Services
+    from atc.store.records import JobRecord
 
 
 class ForgeUnsupported(GitHubError):
@@ -31,6 +35,12 @@ class LocalForge:
 
     def close(self) -> None:
         pass
+
+    def after_settle(self, svc: Services, job: JobRecord) -> None:
+        if job.mutating and job.repo_id is not None:
+            from atc.solo import heads
+
+            heads.observe(svc, job.repo_id)
 
     def call(self, name: str, *args: Any, **kwargs: Any) -> Any:
         """Call the registered local counterpart with this forge first."""
