@@ -63,6 +63,7 @@ def _comment(row: Any, repo: str, number: int) -> dict[str, Any]:
         "user": {"login": row["author"]},
         "created_at": row["created_at"].isoformat(),
         "issue_url": f"/repos/{repo}/issues/{number}",
+        "html_url": f"https://solo.invalid/{repo}/issues/{number}#issuecomment-{row['id']}",
     }
 
 
@@ -292,7 +293,20 @@ def edit_body(forge, client, token, repo, number, body):
 
 @op("issues.close_issue")
 def close_issue(forge, client, token, repo, number, reason="completed"):
-    return _update(forge, repo, number, "state = 'closed', closed_at = now()", ())
+    with forge.db.transaction() as conn:
+        repo_id = _repo(conn, repo)
+        item = _payload(conn, repo_id, number, lock=True)
+        if item["state"] == "closed":
+            return item
+        conn.execute(
+            "UPDATE forge_items SET state = 'closed', closed_at = now(), "
+            "updated_at = CURRENT_TIMESTAMP WHERE repo_id = %s AND number = %s",
+            (repo_id, number),
+        )
+        item["state"] = "closed"
+        payload = events.issue_payload(item, _actor(forge, token))
+        events.record(conn, repo_id, "issues", "closed", payload)
+        return item
 
 
 @op("issues.blocked_by")

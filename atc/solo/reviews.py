@@ -18,7 +18,7 @@ _STATES = {
 }
 
 
-def _review(row: Any) -> dict[str, Any]:
+def _review(row: Any, repo: str, number: int) -> dict[str, Any]:
     return {
         "id": row["id"],
         "state": row["state"],
@@ -26,6 +26,7 @@ def _review(row: Any) -> dict[str, Any]:
         "commit_id": row["commit_id"],
         "user": {"login": row["author"]},
         "submitted_at": row["submitted_at"].isoformat(),
+        "html_url": f"https://solo.invalid/{repo}/pull/{number}#pullrequestreview-{row['id']}",
     }
 
 
@@ -63,7 +64,7 @@ def post_review(forge, client, token, repo, number, *, commit_id, event, body):
                 actor,
             ),
         ).fetchone()
-        posted = _review(row)
+        posted = _review(row, repo, number)
         payload = events.review_payload(posted, pull, actor)
         events.record(conn, repo_id, "pull_request_review", "submitted", payload)
         return posted
@@ -79,14 +80,14 @@ def reviews(forge, client, token, repo, number):
             "FROM forge_reviews WHERE repo_id = %s AND number = %s ORDER BY id",
             (repo_id, number),
         ).fetchall()
-        return [_review(row) for row in rows]
+        return [_review(row, repo, number) for row in rows]
 
 
 @op("pulls.review")
 def review(forge, client, token, repo, number, review_id):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        return _review(_one(conn, repo_id, number, review_id))
+        return _review(_one(conn, repo_id, number, review_id), repo, number)
 
 
 @op("pulls.review_comments")

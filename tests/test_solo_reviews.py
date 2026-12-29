@@ -52,6 +52,7 @@ def test_post_then_read_review_fields(solo):
         "commit_id": head,
         "user": {"login": "autop-atc[bot]"},
         "submitted_at": posted["submitted_at"],
+        "html_url": f"https://solo.invalid/{REPO}/pull/1#pullrequestreview-{posted['id']}",
     }
     assert posted["submitted_at"]
     assert pulls.review(services.github, token, REPO, 1, posted["id"]) == posted

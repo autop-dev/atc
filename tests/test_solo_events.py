@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import dataclasses
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from atc.flows import intake
+from atc.flows import autop_blocker, followups, intake, outcomes
 from atc.github import issues, pulls
 from atc.solo import events
 from atc.solo.repos import register
-from atc.store import WorkspaceStore
+from atc.store import JobStore, WorkspaceStore, counters
 from tests.test_solo_pulls import REPO, _create
 
 pytest_plugins = ("tests.test_solo_pulls",)
@@ -102,6 +103,126 @@ def test_requested_changes_queue_one_address_review(event_solo):
     (job,) = _jobs(services, "address_review")
     assert job["packet"]["review_id"] == review["id"]
     assert job["packet"]["feedback"] == "Please revise the local change"
+
+
+@pytest.mark.parametrize("surface", ["issue_comment", "review_body"])
+def test_operator_autop_request_reaches_intake(event_solo, surface):
+    services, project, repo_id, _token, _base, head = event_solo
+    forge = services.github
+    if surface == "issue_comment":
+        number = _issue(event_solo, "operator")["number"]
+        posted = issues.comment(forge, "operator", REPO, number, "@autop status")
+        permalink = (
+            f"https://solo.invalid/{REPO}/issues/{number}#issuecomment-{posted['id']}"
+        )
+    else:
+        number = _create(event_solo)["number"]
+        posted = pulls.post_review(
+            forge,
+            "operator",
+            REPO,
+            number,
+            commit_id=head,
+            event="COMMENT",
+            body="@autop status",
+        )
+        permalink = f"https://solo.invalid/{REPO}/pull/{number}#pullrequestreview-{posted['id']}"
+
+    assert events.drain(services) == 2
+
+    with services.database().transaction() as conn:
+        (request,) = conn.execute(
+            "SELECT id, source_surface, source_id, source_author, source_permalink, number "
+            "FROM comment_requests WHERE workspace_id = %s AND project_id = %s AND repo_id = %s",
+            (project.workspace_id, project.id, repo_id),
+        ).fetchall()
+        (action,) = conn.execute(
+            "SELECT payload FROM plane_actions WHERE workspace_id = %s "
+            "AND project_id = %s AND repo_id = %s AND kind = 'comment_advance'",
+            (project.workspace_id, project.id, repo_id),
+        ).fetchall()
+    assert request["source_surface"] == surface
+    assert request["source_id"] == posted["id"]
+    assert request["number"] == number
+    assert request["source_author"] == "operator"
+    assert request["source_permalink"] == permalink
+    assert action["payload"]["request_id"] == str(request["id"])
+
+
+def test_closing_blocker_resumes_parked_implementation_once(event_solo):
+    services, project, repo_id, token, _base, _head = event_solo
+    db = services.database()
+    ws, pid = project.workspace_id, project.id
+    number = _issue(event_solo, token, labels=["autop", "P0"])["number"]
+    blocker = _issue(event_solo, token, labels=["human-task"])["number"]
+    assert events.drain(services) == 2
+    record = followups.build(
+        services, project, {"kind": "implement", "repo_id": repo_id, "number": number}
+    )
+    JobStore(db, ws).create_job(dataclasses.replace(record, state="failed"))
+    job = outcomes.Job(
+        record.id, ws, pid, record.kind, repo_id, REPO, record.packet, project.config
+    )
+    refusal = {"guard": "codex-git", "operation": "push origin main"}
+    with db.transaction() as conn:
+        autop_blocker.park(
+            conn,
+            outcomes.Plan(job, "test"),
+            job,
+            {"run": {"ok": False, "autop_blockers": [refusal]}},
+            charged=None,
+        )
+        autop_blocker.bind(
+            conn, ws, pid, REPO, autop_blocker.fingerprint(refusal), job.id, blocker
+        )
+    assert _jobs(services, "implement") == []
+
+    for _ in range(2):
+        issues.close_issue(services.github, "operator", REPO, blocker)
+    assert events.drain(services) == 1
+
+    (resumed,) = _jobs(services, "implement")
+    assert resumed["target"] == record.target
+    with db.transaction() as conn:
+        assert not counters.evidence(
+            conn, ws, pid, autop_blocker.key(REPO, number, "implement")
+        )
+
+
+def test_retarget_rearms_terminal_review_once(event_solo):
+    services, project, repo_id, token, _base, head = event_solo
+    db = services.database()
+    forge = services.github
+    number = _create(event_solo, base="work")["number"]
+    pulls.add_labels(forge, token, REPO, number, ["autop", "needs-human"])
+    key = f"prreview-terminal:{REPO}#{number}"
+    with db.transaction() as conn:
+        counters.set_evidence(
+            conn,
+            project.workspace_id,
+            project.id,
+            key,
+            {"head": head, "base_ref": "work"},
+        )
+    pulls.mark_ready(forge, token, pulls.pull(forge, token, REPO, number)["node_id"])
+    assert events.drain(services) == 4
+    assert _jobs(services, "pr_review") == []
+
+    for _ in range(2):
+        pulls.set_base(forge, "operator", REPO, number, "main")
+    assert events.drain(services) == 1
+
+    (review,) = _jobs(services, "pr_review")
+    assert review["packet"]["pr"]["head_sha"] == head
+    with db.transaction() as conn:
+        (edited,) = conn.execute(
+            "SELECT payload FROM forge_events WHERE repo_id = %s "
+            "AND event = 'pull_request' AND action = 'edited'",
+            (repo_id,),
+        ).fetchall()
+        assert not counters.evidence(conn, project.workspace_id, project.id, key)
+    assert edited["payload"]["changes"] == {"base": {"ref": {"from": "work"}}}
+    assert edited["payload"]["pull_request"]["base"]["ref"] == "main"
 
 
 def test_event_shares_the_change_transaction(event_solo, monkeypatch):

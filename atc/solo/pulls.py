@@ -154,12 +154,19 @@ def changed_files(forge, client, token, repo, number):
 def set_base(forge, client, token, repo, number, base):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        if not conn.execute(
+        pull = _payload(conn, repo_id, repo, number, lock=True)
+        previous = pull["base"]["ref"]
+        if previous == base:
+            return
+        conn.execute(
             "UPDATE forge_items SET base_ref = %s, updated_at = CURRENT_TIMESTAMP "
-            "WHERE repo_id = %s AND number = %s AND kind = 'pull' RETURNING number",
+            "WHERE repo_id = %s AND number = %s",
             (base, repo_id, number),
-        ).fetchone():
-            raise GitHubError(404, "PATCH /repos/{repo}/pulls/{number}")
+        )
+        pull["base"]["ref"] = base
+        payload = events.pull_payload(pull, _actor(forge, token))
+        payload["changes"] = {"base": {"ref": {"from": previous}}}
+        events.record(conn, repo_id, "pull_request", "edited", payload)
 
 
 @op("pulls.mark_ready")
