@@ -8,17 +8,20 @@ from atc.github.client import GitHubError
 from atc.github.issues import STATUS_DESCRIPTION_MAX
 from atc.github.pulls import FILES_LIMIT
 from atc.redact import redact_text
-from atc.solo import gitops
+from atc.solo import events, gitops
 from atc.solo.issues import _actor, _repo
 from atc.solo.ops import op
 
 
-def _payload(conn: Any, repo_id: int, repo: str, number: int) -> dict[str, Any]:
+def _payload(
+    conn: Any, repo_id: int, repo: str, number: int, *, lock=False
+) -> dict[str, Any]:
     row = conn.execute(
         "SELECT i.number, i.title, i.body, i.state, i.author, i.node_id, "
         "i.draft, i.head_ref, i.head_sha, i.base_ref, r.default_branch "
         "FROM forge_items i JOIN github_repos r ON r.id = i.repo_id "
-        "WHERE i.repo_id = %s AND i.number = %s AND i.kind = 'pull'",
+        "WHERE i.repo_id = %s AND i.number = %s AND i.kind = 'pull'"
+        + (" FOR NO KEY UPDATE OF i" if lock else ""),
         (repo_id, number),
     ).fetchone()
     if row is None:
@@ -55,6 +58,7 @@ def _payload(conn: Any, repo_id: int, repo: str, number: int) -> dict[str, Any]:
 
 @op("pulls.create_pull")
 def create_pull(forge, client, token, repo, *, title, body, head, base, draft=False):
+    actor = _actor(forge, token)
     try:
         head_sha = gitops._branch_sha(forge, repo, head)
     except GitHubError as exc:
@@ -81,7 +85,7 @@ def create_pull(forge, client, token, repo, *, title, body, head, base, draft=Fa
                 number,
                 redact_text(title, max_len=len(title) + 1),
                 redact_text(body, max_len=len(body) + 1),
-                _actor(token),
+                actor,
                 f"solo-pull-{repo_id}-{number}",
                 bool(draft),
                 head,
@@ -89,7 +93,11 @@ def create_pull(forge, client, token, repo, *, title, body, head, base, draft=Fa
                 base,
             ),
         )
-        return _payload(conn, repo_id, repo, number)
+        created = _payload(conn, repo_id, repo, number)
+        events.record(
+            conn, repo_id, "pull_request", "opened", events.pull_payload(created, actor)
+        )
+        return created
 
 
 @op("pulls.pull")
@@ -157,12 +165,25 @@ def set_base(forge, client, token, repo, number, base):
 @op("pulls.mark_ready")
 def mark_ready(forge, client, token, node_id):
     with forge.db.transaction() as conn:
-        if not conn.execute(
-            "UPDATE forge_items SET draft = FALSE, updated_at = CURRENT_TIMESTAMP "
-            "WHERE node_id = %s AND kind = 'pull' RETURNING number",
+        row = conn.execute(
+            "SELECT repo_id, number, draft FROM forge_items "
+            "WHERE node_id = %s AND kind = 'pull' FOR NO KEY UPDATE",
             (node_id,),
-        ).fetchone():
+        ).fetchone()
+        if row is None:
             raise GitHubError(404, "markPullRequestReadyForReview")
+        if not row["draft"]:
+            return
+        repo_id, number = row["repo_id"], row["number"]
+        conn.execute(
+            "UPDATE forge_items SET draft = FALSE, updated_at = CURRENT_TIMESTAMP "
+            "WHERE repo_id = %s AND number = %s",
+            (repo_id, number),
+        )
+        repo = events.repository(conn, repo_id)
+        ready = _payload(conn, repo_id, repo["full_name"], number)
+        payload = events.pull_payload(ready, _actor(forge, token))
+        events.record(conn, repo_id, "pull_request", "ready_for_review", payload)
 
 
 @op("pulls.native_links")

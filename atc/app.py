@@ -116,6 +116,12 @@ def create_app(
                         ),
                         asyncio.create_task(
                             _run_after_solo_bootstrap(
+                                solo_mutations_ready,
+                                lambda: _run_solo_events(services),
+                            )
+                        ),
+                        asyncio.create_task(
+                            _run_after_solo_bootstrap(
                                 solo_mutations_ready, lambda: _run_timers(services)
                             )
                         ),
@@ -431,6 +437,7 @@ async def _sweep_leases(
 # The plane-actions outbox is drained after every terminal report and claim;
 # this loop picks up retries, backoffs and anything a crash left behind.
 ACTIONS_INTERVAL_SECONDS = 10
+SOLO_EVENTS_INTERVAL_SECONDS = 2
 
 
 async def _run_actions(services: Services) -> None:
@@ -443,6 +450,20 @@ async def _run_actions(services: Services) -> None:
             continue
         if ran:
             log.info("plane actions: %d run", ran)
+
+
+async def _run_solo_events(services: Services) -> None:
+    from atc.solo import events
+
+    while True:
+        await asyncio.sleep(SOLO_EVENTS_INTERVAL_SECONDS)
+        try:
+            delivered = await asyncio.to_thread(events.drain, services)
+        except Exception as exc:  # noqa: BLE001 -- the loop must keep retrying
+            log.warning("Solo event loop error: %s", type(exc).__name__)
+            continue
+        if delivered:
+            log.info("Solo events: %d delivered", delivered)
 
 
 async def _run_timers(services: Services) -> None:

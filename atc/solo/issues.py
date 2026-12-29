@@ -2,15 +2,16 @@ from typing import Any
 
 from atc.github.client import GitHubError
 from atc.redact import redact_text
+from atc.solo import events
 from atc.solo.ops import op
 
 
-def _actor(token: str) -> str:
+def _actor(forge, token: str) -> str:
     return {
         "solo-local-atc": "autop-atc[bot]",
         "solo-local-coder": "autop-coder[bot]",
         "solo-local-reviewer": "autop-reviewer[bot]",
-    }.get(token, "local")
+    }.get(token, forge.solo_user)
 
 
 def _repo(conn: Any, name: str) -> int:
@@ -24,10 +25,13 @@ def _repo(conn: Any, name: str) -> int:
     return int(row["id"])
 
 
-def _payload(conn: Any, repo_id: int, number: int) -> dict[str, Any]:
+def _payload(
+    conn: Any, repo_id: int, number: int, *, lock: bool = False
+) -> dict[str, Any]:
     row = conn.execute(
         "SELECT number, kind, title, body, state, author, node_id "
-        "FROM forge_items WHERE repo_id = %s AND number = %s",
+        "FROM forge_items WHERE repo_id = %s AND number = %s"
+        + (" FOR NO KEY UPDATE" if lock else ""),
         (repo_id, number),
     ).fetchone()
     if row is None:
@@ -98,6 +102,7 @@ def repository_id(forge, apps, client, installation_id, repo, *, token=None):
 
 @op("issues.create_issue")
 def create_issue(forge, client, token, repo, *, title, body, labels):
+    actor = _actor(forge, token)
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
         row = conn.execute(
@@ -120,46 +125,71 @@ def create_issue(forge, client, token, repo, *, title, body, labels):
                 number,
                 redact_text(title, max_len=len(title) + 1),
                 redact_text(body, max_len=len(body) + 1),
-                _actor(token),
+                actor,
                 f"solo-issue-{repo_id}-{number}",
             ),
         )
         _add_labels(conn, repo_id, number, labels)
-        return _payload(conn, repo_id, number)
-
-
-def _add_labels(conn, repo_id: int, number: int, labels: list[str]) -> None:
-    for label in labels:
-        conn.execute(
-            "INSERT INTO forge_labels (repo_id, number, name) VALUES (%s, %s, %s) "
-            "ON CONFLICT DO NOTHING",
-            (repo_id, number, label),
+        created = _payload(conn, repo_id, number)
+        events.record(
+            conn, repo_id, "issues", "opened", events.issue_payload(created, actor)
         )
+        return created
 
 
-def _labels(forge, repo: str, number: int, labels: list[str]):
-    with forge.db.transaction() as conn:
-        repo_id = _repo(conn, repo)
-        _payload(conn, repo_id, number)
-        _add_labels(conn, repo_id, number, labels)
-        return _payload(conn, repo_id, number)["labels"]
+def _add_labels(conn, repo_id: int, number: int, labels: list[str]) -> list[str]:
+    added = []
+    for label in labels:
+        row = conn.execute(
+            "INSERT INTO forge_labels (repo_id, number, name) VALUES (%s, %s, %s) "
+            "ON CONFLICT DO NOTHING RETURNING name",
+            (repo_id, number, label),
+        ).fetchone()
+        if row is not None:
+            added.append(str(row["name"]))
+    return added
+
+
+def _label_events(conn, repo_id, repo, number, sender, action, labels):
+    item = _payload(conn, repo_id, number)
+    event = "issues"
+    if "pull_request" in item:
+        from atc.solo.pulls import _payload as pull_payload
+
+        item = pull_payload(conn, repo_id, repo, number)
+        event = "pull_request"
+    for label in labels:
+        events.record(
+            conn, repo_id, event, action, events.label_payload(item, sender, label)
+        )
+    return item["labels"]
 
 
 @op("issues.add_labels")
 @op("pulls.add_labels")
 def add_labels(forge, client, token, repo, number, labels):
-    return _labels(forge, repo, number, labels)
+    with forge.db.transaction() as conn:
+        repo_id = _repo(conn, repo)
+        _payload(conn, repo_id, number, lock=True)
+        added = _add_labels(conn, repo_id, number, labels)
+        return _label_events(
+            conn, repo_id, repo, number, _actor(forge, token), "labeled", added
+        )
 
 
 @op("issues.remove_label")
 def remove_label(forge, client, token, repo, number, label):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        _payload(conn, repo_id, number)
-        conn.execute(
+        _payload(conn, repo_id, number, lock=True)
+        removed = conn.execute(
             "DELETE FROM forge_labels WHERE repo_id = %s AND number = %s AND name = %s",
             (repo_id, number, label),
-        )
+        ).rowcount
+        if removed:
+            _label_events(
+                conn, repo_id, repo, number, _actor(forge, token), "unlabeled", [label]
+            )
 
 
 @op("issues.ensure_label")
@@ -172,18 +202,22 @@ def ensure_label(
 def _post_comment(forge, token: str, repo: str, number: int, body: str):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        _payload(conn, repo_id, number)
+        item = _payload(conn, repo_id, number, lock=True)
+        actor = _actor(forge, token)
         row = conn.execute(
             "INSERT INTO forge_comments (repo_id, number, author, body) "
             "VALUES (%s, %s, %s, %s) RETURNING id, author, body, created_at",
             (
                 repo_id,
                 number,
-                _actor(token),
+                actor,
                 redact_text(body, max_len=len(body) + 1),
             ),
         ).fetchone()
-        return _comment(row, repo, number)
+        posted = _comment(row, repo, number)
+        payload = events.comment_payload(item, posted, actor)
+        events.record(conn, repo_id, "issue_comment", "created", payload)
+        return posted
 
 
 @op("issues.comment")
@@ -275,3 +309,9 @@ def dependencies(forge, client, token, repo, number):
 def hold_issue(forge, client, token, path):
     repo, number = _path(path)
     return issue(forge, client, token, repo, number)
+
+
+@op("reads.issue_parent")
+def issue_parent(forge, client, token, repo, number):
+    # The local forge has no native issue ancestry.
+    raise GitHubError(404, "GET /repos/{repo}/issues/{number}/parent")

@@ -13,6 +13,7 @@ from atc.github import queries
 from atc.github.client import GitHubClient
 from atc.services import Services
 from atc.settings import BoundaryViolation, SettingError, Settings
+from atc.solo import events
 from atc.solo.apps import LOCAL_CODER_BOT_USER_ID, LocalApps
 from atc.solo.bootstrap import (
     INSTALLATION_IDS,
@@ -67,6 +68,26 @@ def test_cloud_profile_never_starts_git(clean_env, monkeypatch):
         )
     finally:
         services.close()
+
+
+def test_cloud_never_touches_forge_events(clean_env, db, monkeypatch):
+    started = threading.Event()
+
+    def forbidden(*_args, **_kwargs):
+        started.set()
+        raise AssertionError("the cloud profile touched local forge events")
+
+    monkeypatch.setattr(events, "record", forbidden)
+    monkeypatch.setattr(events, "drain", forbidden)
+    monkeypatch.setattr(app_module, "SOLO_EVENTS_INTERVAL_SECONDS", 0)
+
+    with TestClient(create_app(Settings.from_env(clean_env), db=db)) as client:
+        assert client.get("/readyz").status_code == 200
+        with db.transaction() as conn:
+            assert (
+                conn.execute("SELECT id FROM forge_events LIMIT 1").fetchone() is None
+            )
+    assert not started.is_set()
 
 
 @pytest.mark.parametrize(
@@ -244,6 +265,7 @@ def test_solo_loops_survive_unexpected_database_errors_and_close(
     clean_env, db, monkeypatch, caplog
 ):
     action_ran = threading.Event()
+    events_drained = threading.Event()
     sweep_recovered = threading.Event()
     closed = threading.Event()
     grace_calls = 0
@@ -268,12 +290,18 @@ def test_solo_loops_survive_unexpected_database_errors_and_close(
         action_ran.set()
         return 0
 
+    def drain(_services):
+        events_drained.set()
+        return 0
+
     monkeypatch.setattr(app_module, "grant_restart_grace", flaky_grace)
     monkeypatch.setattr(app_module, "expire_leases", flaky_expire)
     monkeypatch.setattr(app_module.actions, "run_due", run_actions)
+    monkeypatch.setattr(events, "drain", drain)
     monkeypatch.setattr(app_module, "CONTACT_WAIT_SECONDS", 0)
     monkeypatch.setattr(app_module, "SWEEP_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(app_module, "ACTIONS_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(app_module, "SOLO_EVENTS_INTERVAL_SECONDS", 0.01)
 
     app = create_app(_solo(clean_env), db=db)
     close_services = app.state.services.close
@@ -288,6 +316,7 @@ def test_solo_loops_survive_unexpected_database_errors_and_close(
 
     with TestClient(app) as client:
         assert action_ran.wait(2)
+        assert events_drained.wait(2)
         assert sweep_recovered.wait(2)
         assert client.get("/readyz").status_code == 200
 

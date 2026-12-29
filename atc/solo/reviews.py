@@ -6,7 +6,7 @@ from typing import Any
 
 from atc.github.client import GitHubError, GitHubUnavailable
 from atc.redact import redact_text
-from atc.solo import gitops, gitread
+from atc.solo import events, gitops, gitread
 from atc.solo.issues import _actor, _repo
 from atc.solo.ops import op
 from atc.solo.pulls import _payload
@@ -47,7 +47,8 @@ def post_review(forge, client, token, repo, number, *, commit_id, event, body):
         raise GitHubError(422, "POST /repos/{repo}/pulls/{number}/reviews")
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
-        _payload(conn, repo_id, repo, number)
+        pull = _payload(conn, repo_id, repo, number, lock=True)
+        actor = _actor(forge, token)
         row = conn.execute(
             "INSERT INTO forge_reviews "
             "(repo_id, number, state, body, commit_id, author) "
@@ -59,10 +60,13 @@ def post_review(forge, client, token, repo, number, *, commit_id, event, body):
                 state,
                 redact_text(body, max_len=len(body) + 1),
                 commit_id,
-                _actor(token),
+                actor,
             ),
         ).fetchone()
-        return _review(row)
+        posted = _review(row)
+        payload = events.review_payload(posted, pull, actor)
+        events.record(conn, repo_id, "pull_request_review", "submitted", payload)
+        return posted
 
 
 @op("pulls.reviews")
