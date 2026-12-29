@@ -150,3 +150,17 @@ def test_job_directory_metadata_reaches_an_xdist_worker(tmp_path):
     worker_env = json.loads(result.stdout)
     assert worker_env["job_dir"] == str(job)
     assert str(job_bin) not in worker_env["path"].split(os.pathsep)
+
+
+def test_undone_drops_the_codex_shim_beside_the_job_dir(tmp_path):
+    job = tmp_path / "autop-job-a"
+    codex = tmp_path / "autop-codex-b" / "bin"
+    unrelated = tmp_path / "elsewhere" / "autop-codex-c" / "bin"
+    env = {
+        "PATH": os.pathsep.join(
+            [str(codex), str(job / "bin"), str(unrelated), "/usr/bin"]
+        ),
+        "AUTOP_TOKEN_SOCKET": str(job / "token.sock"),
+    }
+
+    assert undone(env)["PATH"] == os.pathsep.join([str(unrelated), "/usr/bin"])
