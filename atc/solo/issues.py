@@ -103,39 +103,43 @@ def repository_id(forge, apps, client, installation_id, repo, *, token=None):
 
 @op("issues.create_issue")
 def create_issue(forge, client, token, repo, *, title, body, labels):
-    actor = _actor(forge, token)
     with forge.db.transaction() as conn:
-        repo_id = _repo(conn, repo)
-        row = conn.execute(
-            "SELECT next_number FROM forge_repos WHERE repo_id = %s FOR UPDATE",
-            (repo_id,),
-        ).fetchone()
-        if row is None:
-            raise GitHubError(404, "POST /repos/{repo}/issues")
-        number = int(row["next_number"])
-        conn.execute(
-            "UPDATE forge_repos SET next_number = next_number + 1 WHERE repo_id = %s",
-            (repo_id,),
+        return create_issue_in(
+            conn, _repo(conn, repo), _actor(forge, token), title, body, labels
         )
-        conn.execute(
-            "INSERT INTO forge_items "
-            "(repo_id, number, kind, title, body, state, author, node_id) "
-            "VALUES (%s, %s, 'issue', %s, %s, 'open', %s, %s)",
-            (
-                repo_id,
-                number,
-                redact_text(title, max_len=len(title) + 1),
-                redact_text(body, max_len=len(body) + 1),
-                actor,
-                f"solo-issue-{repo_id}-{number}",
-            ),
-        )
-        _add_labels(conn, repo_id, number, labels)
-        created = _payload(conn, repo_id, number)
-        events.record(
-            conn, repo_id, "issues", "opened", events.issue_payload(created, actor)
-        )
-        return created
+
+
+def create_issue_in(conn, repo_id, actor, title, body, labels):
+    row = conn.execute(
+        "SELECT next_number FROM forge_repos WHERE repo_id = %s FOR UPDATE",
+        (repo_id,),
+    ).fetchone()
+    if row is None:
+        raise GitHubError(404, "POST /repos/{repo}/issues")
+    number = int(row["next_number"])
+    conn.execute(
+        "UPDATE forge_repos SET next_number = next_number + 1 WHERE repo_id = %s",
+        (repo_id,),
+    )
+    conn.execute(
+        "INSERT INTO forge_items "
+        "(repo_id, number, kind, title, body, state, author, node_id) "
+        "VALUES (%s, %s, 'issue', %s, %s, 'open', %s, %s)",
+        (
+            repo_id,
+            number,
+            redact_text(title, max_len=len(title) + 1),
+            redact_text(body, max_len=len(body) + 1),
+            actor,
+            f"solo-issue-{repo_id}-{number}",
+        ),
+    )
+    _add_labels(conn, repo_id, number, labels)
+    created = _payload(conn, repo_id, number)
+    events.record(
+        conn, repo_id, "issues", "opened", events.issue_payload(created, actor)
+    )
+    return created
 
 
 def _add_labels(conn, repo_id: int, number: int, labels: list[str]) -> list[str]:
