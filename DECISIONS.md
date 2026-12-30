@@ -3236,3 +3236,17 @@ notify a human again after they already answered; recording success only
 after the POST, which leaves the lost-response window open. This corrects
 the plan's assumption that explanation deduplication also deduplicates the
 request. No runner, schema, or protocol change is required.
+
+## Issue #109 — Solo runner claims
+
+### 2026-12-30 — Validate the offer before creating the attempt
+
+Check the configured commit identity and registered git directory inside the
+claim transaction. A new offer that lacks either records a failed job with a
+reason and no attempt. The normal rerun or preparation planner can create work
+after the configuration is fixed. If the configuration is removed before a
+claim is replayed, return no job and keep the original lease fenced because the
+runner may have received the first response.
+
+Checking these fields after the lease commits could leave a runner slot occupied
+and emit start-of-run actions for work the runner never received.

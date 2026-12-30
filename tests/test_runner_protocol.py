@@ -43,6 +43,7 @@ from atc.protocol import (
     RUNTIME_AUTH,
     SERVICE_INFO,
     SETUP_TURN,
+    SOLO_RUNNER,
 )
 from atc.store import JobStore
 from atc.store.leases import expire_leases
@@ -164,7 +165,7 @@ def test_disjoint_protocol_is_426_with_ranges_only(runner_world):
     assert _job_state(alice, job["id"]) == "queued"
 
 
-def test_protocol_maximum_is_37_and_minimum_unchanged():
+def test_protocol_maximum_is_39_and_minimum_unchanged():
     """Spec 027 FR-007 raised the floor to 16, the claim reply's
     `git_identity`; control spec 023 took 17 (post-release analysis); spec 029
     took 18, the runtime login state; control spec 035 took 19, the
@@ -191,7 +192,8 @@ def test_protocol_maximum_is_37_and_minimum_unchanged():
     assert EPIC_DIRECT == 31
     assert REVIEW_SPEC == 32
     assert READ_REPOS == 33
-    assert PRE_REVIEW_BUILTIN == 37 < PROTOCOL_MAX == 38
+    assert PRE_REVIEW_BUILTIN == 37
+    assert PROTOCOL_MAX == SOLO_RUNNER == 39
     assert READY_BLOCKER == 35
     assert RUNNER_TOOLS == AUTOP_BLOCKERS == 34
     assert AUTHORING == 23

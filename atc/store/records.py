@@ -133,6 +133,12 @@ class JobRecord:
 
 
 @dataclasses.dataclass(frozen=True)
+class SoloOffer:
+    git_dir: str
+    git_identity: dict[str, str]
+
+
+@dataclasses.dataclass(frozen=True)
 class Claim:
     attempt_id: str
     job_id: str
@@ -143,6 +149,7 @@ class Claim:
     # The capability re-read inside the lease transaction. Packet assembly
     # must use this instead of the endpoint's pre-long-poll observation.
     runner_runtimes: tuple[str, ...] = ()
+    solo_offer: SoloOffer | None = None
 
 
 @dataclasses.dataclass(frozen=True)
