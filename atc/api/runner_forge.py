@@ -54,7 +54,7 @@ def forge(
     leases = LeaseStore(db, lease.workspace_id)
     writing = body.op in runner_ops.WRITES
     try:
-        with db.atomic() if writing else nullcontext() as conn:
+        with db.transaction_group() if writing else nullcontext() as conn:
             try:
                 scope = leases.publishing_scope(
                     job_id,

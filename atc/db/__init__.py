@@ -62,7 +62,7 @@ class Database:
         self._expected = expected_revision()
         self._versions = frozenset(self._expected)
         self._accepting_work = False
-        self._atomic_conn = ContextVar[Any]("atomic_connection", default=None)
+        self._group: ContextVar[Any] = ContextVar("atc_transaction_group", default=None)
         self._pool = ConnectionPool(
             conninfo=dsn,
             min_size=1,
@@ -97,22 +97,22 @@ class Database:
             yield connection
 
     @contextlib.contextmanager
-    def atomic(self) -> Iterator[Any]:
-        """Compose store calls on one verified connection until commit."""
+    def transaction_group(self) -> Iterator[Any]:
+        """Commit a group of store calls together, with a savepoint per call."""
         with self.transaction() as connection:
-            token = self._atomic_conn.set(connection)
+            marker = self._group.set(connection)
             try:
                 yield connection
             finally:
-                self._atomic_conn.reset(token)
+                self._group.reset(marker)
 
     @contextlib.contextmanager
     def transaction(self, *, verify_revision: bool = True) -> Iterator[Any]:
         """One transaction; commits on normal exit, rolls back on any raise."""
         try:
-            if (active := self._atomic_conn.get()) is not None:
-                with active.transaction():
-                    yield active
+            if (connection := self._group.get()) is not None:
+                with connection.transaction():
+                    yield connection
                 return
             self.open()
             with self._pool.connection() as connection, connection.transaction():
