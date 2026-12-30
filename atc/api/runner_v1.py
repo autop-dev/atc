@@ -407,8 +407,10 @@ def _packet(
         # The commit identity is read at claim too: the owner may have changed
         # it while the job waited (spec 027). Never logged (FR-020).
         if svc.settings.profile == "solo":
-            assert claim.solo_offer is not None and repo is not None
-            repo["git_dir"] = claim.solo_offer.git_dir
+            assert claim.solo_offer is not None
+            if claim.solo_offer.git_dir is not None:
+                assert repo is not None
+                repo["git_dir"] = claim.solo_offer.git_dir
             git_identity = claim.solo_offer.git_identity
         else:
             project = conn.execute(

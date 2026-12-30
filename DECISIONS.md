@@ -3241,12 +3241,14 @@ request. No runner, schema, or protocol change is required.
 
 ### 2026-12-30 — Validate the offer before creating the attempt
 
-Check the configured commit identity and registered git directory inside the
-claim transaction. A new offer that lacks either records a failed job with a
-reason and no attempt. The normal rerun or preparation planner can create work
-after the configuration is fixed. If the configuration is removed before a
-claim is replayed, return no job and keep the original lease fenced because the
-runner may have received the first response.
+Check the configured commit identity inside the claim transaction. Jobs bound
+to a repository also require its registered git directory. A new offer missing
+a required field records a failed job with a reason and no attempt. Saving a
+new or changed identity in a Solo project runs the preparation planner to
+replace failed clone jobs for repositories still missing from runner inventory.
+If the configuration is removed before a claim is replayed, return no job and
+keep the original lease fenced because the runner may have received the first
+response.
 
 Checking these fields after the lease commits could leave a runner slot occupied
 and emit start-of-run actions for work the runner never received.

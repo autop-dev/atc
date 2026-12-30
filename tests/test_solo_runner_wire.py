@@ -5,6 +5,7 @@ from datetime import UTC
 import pytest
 from fastapi.responses import JSONResponse
 
+from atc.flows import prepare
 from atc.store.jobs import JobStore
 from tests.runnerworld import API_REPO, _noop, _runner
 from tests.solo_world import CONTROL, GIT_IDENTITY, REPO
@@ -111,6 +112,20 @@ def test_solo_claim_names_the_git_dir_also_for_prepare_repo(solo_world, kind):
     assert job["git_identity"] == GIT_IDENTITY
 
 
+def test_solo_job_without_repo_claims_and_replays_with_identity(solo_world):
+    world = solo_world
+    job = _noop(world.who, world.project.id)
+    request_id = "solo-no-repo-001"
+    response = world.runner.claim(request_id=request_id)
+    assert response.status_code == 200, response.text
+    claimed = response.json()["job"]
+    assert claimed is not None
+    assert claimed["job_id"] == job["id"]
+    assert claimed["repo"] is None
+    assert claimed["git_identity"] == GIT_IDENTITY
+    assert world.runner.claim(request_id=request_id).json() == response.json()
+
+
 def test_older_runner_is_offered_nothing(solo_world):
     world = solo_world
     registered = world.runner.register(protocol_max=38, repos_ready=[CONTROL])
@@ -139,6 +154,37 @@ def test_project_without_identity_gets_no_job_and_never_the_bot(solo_world):
         (world.project.id,),
     )
     _assert_refused_job(world, "solo: commit identity is not configured")
+
+
+def test_setting_solo_identity_replans_failed_preparation(solo_world):
+    world = solo_world
+    project = world.who.ws(f"/projects/{world.project.id}")
+    config = dict(world.project.config)
+    del config["git_identity"]
+    response = world.who.patch(project, json={"config": config})
+    assert response.status_code == 200, response.text
+
+    # The automatic audit after clone completion needs Claude.
+    registered = world.runner.register(repos_ready=[CONTROL], runtimes_ready=["codex"])
+    assert registered.status_code == 200, registered.text
+    key = prepare.idempotency_key(registered.json()["runner_id"], world.repo_id)
+    jobs = JobStore(world.db, world.who.workspace_id)
+    first = jobs.get_job_by_idempotency_key(key)
+    world.claim(None)
+    detail = world.who.get(world.who.ws(f"/jobs/{first.id}"))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["state"] == "failed"
+    assert detail.json()["note"] == "solo: commit identity is not configured"
+    assert detail.json()["attempts"] == []
+
+    waiting = _noop(world.who, world.project.id, repo_id=world.repo_id)
+    response = world.who.patch(project, json={"config": world.project.config})
+    assert response.status_code == 200, response.text
+    claimed = world.claim("prepare_repo")
+    assert claimed["job_id"] != first.id
+    assert claimed["git_identity"] == GIT_IDENTITY
+    world.report(claimed, {"repo": REPO, "path": "/repos/product", "head": "abc"})
+    assert world.claim("noop")["job_id"] == waiting["id"]
 
 
 def test_unregistered_git_directory_is_not_offered(solo_world):

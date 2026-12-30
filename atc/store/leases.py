@@ -602,7 +602,7 @@ class LeaseStore(JobStore):
         identity = commit_identity.validate("", row["identity"] if row else None, [])
         if identity is None:
             raise Rejected("solo: commit identity is not configured")
-        if not row["git_dir"]:
+        if job.repo_id is not None and not row["git_dir"]:
             raise Rejected("solo: repository unavailable")
         return SoloOffer(row["git_dir"], identity)
 

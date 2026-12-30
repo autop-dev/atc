@@ -134,7 +134,7 @@ class JobRecord:
 
 @dataclasses.dataclass(frozen=True)
 class SoloOffer:
-    git_dir: str
+    git_dir: str | None
     git_identity: dict[str, str]
 
 
