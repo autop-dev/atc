@@ -90,6 +90,19 @@ UNDONE_JOB_DIR = (
     if os.environ.get("AUTOP_TOKEN_SOCKET")
     else os.environ.get(_JOB_DIR_RELAY)
 )
+
+# The runner checkout `test_seam.py` drives. An Autop job stages the revision it
+# is meant to be tested against and names it in AUTOP_READ_REPO_RUNNER; the
+# `runner` clone beside the worktree is whatever that machine last fetched, and
+# a stale one failed epic #81's finalize twice. Relayed like the database.
+_RUNNER_RELAY = "PYTEST_ATC_RUNNER_CHECKOUT"
+_pinned_runner = os.environ.get("AUTOP_READ_REPO_RUNNER") or os.environ.get(
+    _RUNNER_RELAY
+)
+RUNNER_CHECKOUT = pathlib.Path(
+    _pinned_runner or pathlib.Path(__file__).resolve().parents[2] / "runner"
+)
+
 _undone = undone(os.environ)
 os.environ.clear()
 os.environ.update(_undone)
@@ -104,6 +117,8 @@ if TEST_DATABASE_URL:
     os.environ[_RELAY] = TEST_DATABASE_URL
 if UNDONE_JOB_DIR:
     os.environ[_JOB_DIR_RELAY] = UNDONE_JOB_DIR
+if _pinned_runner:
+    os.environ[_RUNNER_RELAY] = _pinned_runner
 
 # CI's `tests` matrix runs one shard of the collection per job (ci.yml, PR runs). The
 # names start with `PYTEST_`, not `ATC_`, so the scrub above keeps them and no
