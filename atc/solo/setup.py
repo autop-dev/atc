@@ -8,10 +8,12 @@ from pathlib import Path
 
 import psycopg
 
+from atc import projectconfig
 from atc.api.runner_v1 import ENROLLMENT_PREFIX
 from atc.auth.sessions import new_token, token_hash
 from atc.db import Conflict, Rejected, StateStoreError
 from atc.db.migrate import migrate
+from atc.flows import prepare
 from atc.github.client import GitHubError
 from atc.projectconfig import identity
 from atc.projectconfig.schema import RUNNER_RUNTIMES, as_dict
@@ -71,15 +73,23 @@ def _project(value):
 
 def _config(args, current):
     config = {**current, "git_identity": args.git_identity}
+    flags = []
     if args.pre_review or args.review:
         agents = as_dict(config.get("agents"))
         flows = as_dict(agents.get("flows")).copy()
         if args.pre_review:
             flows["pre_review"] = args.pre_review
+            flags.append("--pre-review")
         if args.review:
             flows["pr_review"] = args.review
+            flags.append("--review")
         config["agents"] = {**agents, "flows": flows}
-    return config
+    try:
+        return projectconfig.validate(config, org_login="local")
+    except Rejected as exc:
+        if not flags:
+            raise
+        raise Rejected(f"{' / '.join(flags)}: {exc}") from exc
 
 
 def _validate(args):
@@ -104,10 +114,10 @@ def _init(svc, args):
     account = bootstrap.LOCAL_ACCOUNT_ID
     with db.transaction_group() as conn:
         coverage.serialize(conn, account)
-        bootstrap.ensure(svc)
         project = next((p for p in store.projects_in(conn) if p.slug == slug), None)
-        control_id = repos.register_control(svc, *args.control)
         config = _config(args, project.config if project else {})
+        bootstrap.ensure(svc)
+        control_id = repos.register_control(svc, *args.control)
         if project is None:
             project = store.create_project(
                 name=name,
@@ -166,6 +176,9 @@ def main(argv=None):
         svc = Services.build(settings)
         try:
             token = _init(svc, args)
+            if token:
+                print(token)
+            prepare.plan(svc, bootstrap.WORKSPACE_ID)
         finally:
             svc.close()
     except SettingError as exc:
@@ -174,8 +187,6 @@ def main(argv=None):
         init.error(str(exc))
     except psycopg.Error:
         init.error("PostgreSQL setup could not complete")
-    if token:
-        print(token)
     return 0
 
 

@@ -7,12 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from atc.auth.sessions import token_hash
+from atc.flows import prepare
 from atc.github.client import GitHubRefused
 from atc.protocol import PROTOCOL_MAX, PROTOCOL_MIN
 from atc.solo import bootstrap, gitread, setup
-from atc.store import WorkspaceStore
+from atc.store import JobStore, WorkspaceStore
 from atc.store.runners import RunnerStore
-from tests.solo_world import GIT_IDENTITY, _git, solo_app
+from tests.solo_world import CONTROL, GIT_IDENTITY, REPO, _git, solo_app
 
 
 @pytest.fixture
@@ -174,6 +175,68 @@ def test_printed_token_registers_a_runner(solo_db, args, clean_env, capsys):
         app.state.services.close()
 
 
+def test_init_plans_preparation_and_retries_after_identity_repair(
+    solo_db, args, clean_env, capsys, tmp_path
+):
+    args += ["--runner", "desktop"]
+    assert setup.main(args) == 0
+    token = capsys.readouterr().out.strip()
+    app = solo_app(clean_env, solo_db)
+    client = TestClient(app, base_url=clean_env["ATC_PUBLIC_URL"])
+    protocol = {"protocol_min": PROTOCOL_MIN, "protocol_max": PROTOCOL_MAX}
+    try:
+        registration = client.post(
+            "/api/runner/v1/register",
+            json={**protocol, "repos_ready": [CONTROL, REPO]},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert registration.status_code == 200, registration.text
+        runner = registration.json()
+        client.headers["Authorization"] = f"Bearer {runner['credential']}"
+
+        store = WorkspaceStore(solo_db, bootstrap.WORKSPACE_ID)
+        (before,) = store.projects()
+        extra = tmp_path / "extra.git"
+        _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(extra))
+        args += ["--repo", f"extra={extra}"]
+        assert setup.main(args) == 0
+        assert capsys.readouterr() == ("", "")
+        (project,) = store.projects()
+        (extra_id,) = set(project.repo_ids) - set(before.repo_ids)
+        jobs = JobStore(solo_db, bootstrap.WORKSPACE_ID)
+        key = prepare.idempotency_key(runner["runner_id"], extra_id)
+        original = jobs.get_job_by_idempotency_key(key)
+        assert (original.kind, original.target, original.state) == (
+            "prepare_repo",
+            "local/extra",
+            "queued",
+        )
+
+        config = dict(project.config)
+        del config["git_identity"]
+        store.update_project(project.id, config=config)
+        claim = {**protocol, "wait_seconds": 0}
+        refused = client.post("/api/runner/v1/claim", json=claim)
+        assert refused.status_code == 200, refused.text
+        assert refused.json()["job"] is None
+        failed = jobs.get_job_by_idempotency_key(key)
+        assert failed.state == "failed"
+        assert failed.note == "solo: commit identity is not configured"
+
+        args[args.index("--git-name") + 1] = "New Operator"
+        assert setup.main(args) == 0
+        response = client.post("/api/runner/v1/claim", json=claim)
+        assert response.status_code == 200, response.text
+        retry = response.json()["job"]
+        assert retry["kind"] == "prepare_repo"
+        assert retry["job_id"] != original.id
+        assert retry["repo"]["git_dir"] == str(extra.resolve())
+        assert retry["git_identity"] == {**GIT_IDENTITY, "name": "New Operator"}
+    finally:
+        client.close()
+        app.state.services.close()
+
+
 def test_cloud_profile_is_refused(solo_db, args, monkeypatch, capsys):
     monkeypatch.setenv("ATC_PROFILE", "cloud")
     before = _snapshot(solo_db)
@@ -217,6 +280,21 @@ def test_bad_arguments_are_named(args, tmp_path, flag, value, monkeypatch, capsy
     output = capsys.readouterr()
     assert output.out == ""
     assert flag in output.err.partition("error:")[2]
+
+
+@pytest.mark.parametrize("route", ["claude", "claude:opus"])
+def test_pre_review_matching_implement_is_refused(solo_db, args, route, capsys):
+    before = _snapshot(solo_db)
+    args[args.index("--pre-review") + 1] = route
+    with pytest.raises(SystemExit) as error:
+        setup.main(args)
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    diagnostic = output.err.partition("error:")[2]
+    assert "--pre-review" in diagnostic
+    assert "same runtime and model as implement (claude/opus)" in diagnostic
+    assert _snapshot(solo_db) == before
 
 
 def test_token_is_not_logged(solo_db, args, capsys, caplog):
