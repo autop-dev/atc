@@ -549,11 +549,19 @@ def patch_project(
             scope.ctx.svc, scope.store, current.account_id, scope.owner_login
         )
     updated = scope.store.update_project(project_id, **changes)
-    if widened:
+    identity = updated.config.get("git_identity")
+    solo_identity_changed = (
+        scope.ctx.svc.settings.profile == "solo"
+        and "config" in changes
+        and identity is not None
+        and identity != current.config.get("git_identity")
+    )
+    if widened or solo_identity_changed:
         # Planning is deferred so the request's own write and response never
         # depend on it; the next trigger re-plans anything a failed run
         # missed.
         background.add_task(prepare.plan, scope.ctx.svc, scope.workspace.id)
+    if widened:
         background.add_task(audit.plan, scope.ctx.svc, scope.workspace.id)
     return _project(updated)
 

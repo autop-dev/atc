@@ -17,6 +17,7 @@ from tests.runnerworld import _runner
 
 REPO = "local/product"
 CONTROL = "local/control"
+GIT_IDENTITY = {"name": "Solo Operator", "email": "operator@example.test"}
 SPEC = "### User Story 1 - Greet the operator\n\nReturn a greeting for the operator.\n"
 
 
@@ -99,6 +100,7 @@ class SoloWorld:
             control_repo_id=control_id,
             repo_ids=[control_id],
             config={
+                "git_identity": GIT_IDENTITY,
                 "agents": {
                     "flows": {
                         "pre_review": {"runtime": "codex", "model": "sol"},
