@@ -1,15 +1,20 @@
-"""Runner reads through the database-backed Solo forge."""
+"""Runner operations through the database-backed Solo forge."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
 
+from atc.db import StoreUnavailable
 from atc.github import issues, pulls
 from atc.solo.client import ForgeUnsupported
+from atc.store import IdentityStore
 from atc.store.leases import expire_leases
 from tests.runnerworld import API_REPO, _enrolled, _expire, _noop, _runner
 from tests.solo_world import CONTROL, REPO
+from tests.test_solo_loop import FINDING, _pre_review, _review
 from tests.test_solo_loop import solo_world as solo_world
+from tests.world import run
 
 
 @pytest.fixture
@@ -128,8 +133,7 @@ def test_stale_attempt_epoch_and_foreign_job_are_refused(
 @pytest.mark.parametrize(
     ("op", "args", "detail"),
     [
-        ("open_pull", {}, "unknown forge operation"),
-        ("comment", {}, "unknown forge operation"),
+        ("label", {}, "unknown forge operation"),
         ("issue", {}, "invalid forge arguments"),
         ("issue", {"number": True}, "invalid forge arguments"),
         ("issue", {"number": "123"}, "invalid forge arguments"),
@@ -242,3 +246,217 @@ def test_unavailable_forge_is_503_without_sensitive_details(
     missing_repo = _read(world.runner, forge_job, "issue", number=1)
     assert missing_repo.status_code == 503
     assert missing_repo.json() == {"detail": "state store unavailable"}
+
+
+CODER = "autop-coder[bot]"
+
+
+@pytest.fixture
+def implement_job(solo_world):
+    world = solo_world
+    task = world.create_task()
+    world.settle_plane()
+    job = world.claim("implement")
+    branch = job["packet"]["branch"]
+    return job, task, branch, world.push(branch, "Hello")
+
+
+def _open(world, job, **args):
+    defaults = {"title": "Greeting", "body": "Changes the greeting\n", "base": "main"}
+    return world.runner.lease(job, "forge", op="open_pull", args=defaults | args)
+
+
+def _comment(world, job, number, body="Runner reply"):
+    return world.runner.lease(
+        job, "forge", op="comment", args={"number": number, "body": body}
+    )
+
+
+def _write_audits(world):
+    with world.db.transaction() as conn:
+        return [
+            row["detail"]
+            for row in conn.execute(
+                "SELECT detail FROM audit_log WHERE workspace_id = %s "
+                "AND action = 'runner_forge_write' ORDER BY id",
+                (world.project.workspace_id,),
+            ).fetchall()
+        ]
+
+
+def test_implement_opens_a_draft_for_its_branch(solo_world, implement_job):
+    world = solo_world
+    job, _, branch, head = implement_job
+    response = _open(world, job, labels=["autop", "feature"])
+    assert response.status_code == 200, response.text
+    number = response.json()["result"]["number"]
+    change = world.pull(number)
+    assert (change["state"], change["draft"], change["user"]["login"]) == (
+        "open",
+        True,
+        CODER,
+    )
+    assert (change["head"]["ref"], change["head"]["sha"]) == (branch, head)
+    assert change["base"]["ref"] == "main"
+    assert pulls.labels_of(change) == {"autop", "feature"}
+    (runner,) = world.who.get(world.who.ws("/runners")).json()
+    assert _write_audits(world) == [
+        {
+            "runner_id": runner["id"],
+            "job_id": job["job_id"],
+            "attempt_id": job["attempt_id"],
+            "epoch": job["epoch"],
+            "repo": REPO,
+            "op": "open_pull",
+            "number": number,
+        }
+    ]
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_second_open_is_409_with_the_number(solo_world, implement_job, concurrent):
+    world = solo_world
+    job, _, branch, _ = implement_job
+    if concurrent:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: _open(world, job), range(2)))
+        first, second = sorted(responses, key=lambda response: response.status_code)
+    else:
+        first, second = _open(world, job), _open(world, job)
+    assert first.status_code == 200, first.text
+    number = first.json()["result"]["number"]
+    assert second.status_code == 409
+    assert second.json() == {"number": number}
+    matches = _read(world.runner, job, "pulls_by_head", branch=branch, state="all")
+    assert [row["number"] for row in matches.json()["result"]] == [number]
+    assert len(_write_audits(world)) == 1
+
+
+def _finish_implement(world, job, number, head):
+    world.report(
+        job, {"run": run(pr=str(number), pushed=True), "pr": number, "head_sha": head}
+    )
+    world.settle_plane()
+
+
+def test_comment_on_own_task_and_change_request(solo_world, implement_job):
+    world = solo_world
+    job, task, branch, head = implement_job
+    change = world.open_draft(task, branch)
+    token = world.services.apps["coder"].token
+    written = []
+
+    def check_comment(job, number):
+        body = f"Reply from {job['kind']}"
+        response = _comment(world, job, number, body)
+        assert response.status_code == 200, response.text
+        comment_id = response.json()["result"]["id"]
+        stored = pulls.issue_comment(world.forge, token, REPO, comment_id)
+        assert stored["issue_url"] == f"/repos/{REPO}/issues/{number}"
+        assert (stored["body"], stored["user"]["login"]) == (body, CODER)
+        written.append(comment_id)
+
+    check_comment(job, task)
+    check_comment(job, change)
+    _finish_implement(world, job, change, head)
+    pre_review = world.claim("pre_review")
+    check_comment(pre_review, change)
+    _pre_review(world, pre_review)
+    _review(world, world.claim("pr_review"), findings=FINDING)
+    check_comment(world.claim("address_review"), change)
+    assert [(event["op"], event["id"]) for event in _write_audits(world)] == [
+        ("comment", comment_id) for comment_id in written
+    ]
+
+
+def test_other_branch_and_foreign_number_are_refused(solo_world, implement_job):
+    world = solo_world
+    job, task, branch, _ = implement_job
+    token = world.services.apps["coder"].token
+    assert _open(world, job, branch="main").status_code == 422
+    assert _open(world, job, base="main\0").status_code == 422
+    assert _open(world, job, labels=["ghp_" + "x" * 30]).status_code == 422
+    matches = _read(world.runner, job, "pulls_by_head", branch=branch, state="all")
+    assert matches.json() == {"result": []}
+    foreign_pull = world.open_draft(task, "main")
+    closed = world.open_draft(task, branch)
+    world.db.execute(
+        "UPDATE forge_items SET state = 'closed' WHERE repo_id = %s AND number = %s",
+        (world.repo_id, closed),
+    )
+    foreign_task = world.create_task()
+    for _ in range(5):
+        other_repo_item = issues.create_issue(
+            world.forge, token, CONTROL, title="Control task", body="", labels=[]
+        )["number"]
+    for number in (foreign_pull, foreign_task, closed, other_repo_item, 999):
+        assert _comment(world, job, number).status_code == 403
+    for number in (foreign_pull, foreign_task, closed):
+        assert pulls.issue_comments(world.forge, token, REPO, number) == []
+    assert pulls.issue_comments(world.forge, token, CONTROL, other_repo_item) == []
+    assert _write_audits(world) == []
+
+
+def test_non_mutating_kind_and_stale_epoch_cannot_write(solo_world, implement_job):
+    world = solo_world
+    job, task, branch, head = implement_job
+    stale = job | {"epoch": job["epoch"] + 1}
+    for response in (_open(world, stale), _comment(world, stale, task)):
+        assert response.status_code == 409
+        assert response.json() == {"detail": "stale_lease", "reason": "superseded"}
+    change = world.open_draft(task, branch)
+    _finish_implement(world, job, change, head)
+    _pre_review(world, world.claim("pre_review"))
+    review = world.claim("pr_review")
+    assert _open(world, review).status_code == 403
+    assert _comment(world, review, change).status_code == 403
+    token = world.services.apps["coder"].token
+    for number in (task, change):
+        assert "Runner reply" not in {
+            row["body"]
+            for row in pulls.issue_comments(world.forge, token, REPO, number)
+        }
+    assert _write_audits(world) == []
+
+
+def _opened_events(world):
+    with world.db.transaction() as conn:
+        return conn.execute(
+            "SELECT payload FROM forge_events WHERE repo_id = %s AND "
+            "event = 'pull_request' AND action = 'opened' ORDER BY id",
+            (world.repo_id,),
+        ).fetchall()
+
+
+def test_opened_change_request_emits_the_opened_event(solo_world, implement_job):
+    world = solo_world
+    job, _, _, _ = implement_job
+    opened = _open(world, job)
+    assert opened.status_code == 200, opened.text
+    number = opened.json()["result"]["number"]
+    (event,) = _opened_events(world)
+    payload = event["payload"]
+    assert payload["pull_request"] == world.pull(number)
+    assert payload["sender"] == {"login": CODER}
+    assert payload["repository"]["full_name"] == REPO
+    assert payload["number"] == number
+
+
+def test_audit_failure_rolls_back_the_forge_write(
+    solo_world, implement_job, monkeypatch
+):
+    world = solo_world
+    job, _, branch, _ = implement_job
+    audit = IdentityStore.audit
+
+    def fail_audit(self, action, **kwargs):
+        audit(self, action, **kwargs)
+        raise StoreUnavailable("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IdentityStore, "audit", fail_audit)
+        assert _open(world, job, labels=["autop"]).status_code == 503
+    matches = _read(world.runner, job, "pulls_by_head", branch=branch, state="all")
+    assert matches.json() == {"result": []}
+    assert _opened_events(world) == _write_audits(world) == []
+    assert _open(world, job, labels=["autop"]).status_code == 200

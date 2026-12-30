@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import Any
 
 import psycopg
@@ -61,6 +62,7 @@ class Database:
         self._expected = expected_revision()
         self._versions = frozenset(self._expected)
         self._accepting_work = False
+        self._atomic_conn = ContextVar[Any]("atomic_connection", default=None)
         self._pool = ConnectionPool(
             conninfo=dsn,
             min_size=1,
@@ -95,9 +97,23 @@ class Database:
             yield connection
 
     @contextlib.contextmanager
+    def atomic(self) -> Iterator[Any]:
+        """Compose store calls on one verified connection until commit."""
+        with self.transaction() as connection:
+            token = self._atomic_conn.set(connection)
+            try:
+                yield connection
+            finally:
+                self._atomic_conn.reset(token)
+
+    @contextlib.contextmanager
     def transaction(self, *, verify_revision: bool = True) -> Iterator[Any]:
         """One transaction; commits on normal exit, rolls back on any raise."""
         try:
+            if (active := self._atomic_conn.get()) is not None:
+                with active.transaction():
+                    yield active
+                return
             self.open()
             with self._pool.connection() as connection, connection.transaction():
                 if verify_revision:
