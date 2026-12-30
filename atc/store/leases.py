@@ -74,7 +74,7 @@ class PublishingScope:
     repo: str
     project_id: str
     kind: str
-    packet: Mapping[str, Any]
+    packet: Mapping[str, Any] = dataclasses.field(repr=False)
     mutating: bool
 
 

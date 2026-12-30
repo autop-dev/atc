@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from atc.db import Rejected
+from atc.db import NotFound, Rejected
 from atc.github import issues, pulls, repo_auth
 from atc.redact import redact_text
 from atc.solo.client import ForgeUnsupported, LocalForge
@@ -72,20 +72,23 @@ def _open_pull(conn, forge, token, scope, *, base, labels, **details):
     return {"number": number}
 
 
+def _target_number(value):
+    return value.get("number") if isinstance(value, dict) else value
+
+
 def _comment(conn, forge, token, scope, *, number, body):
-    issue = (scope.packet.get("issue") or {}).get("number")
-    pr = scope.packet.get("pr")
-    if isinstance(pr, dict):
-        pr = pr.get("number")
-    if (
-        number not in (issue, pr)
-        and not conn.execute(
-            "SELECT 1 FROM forge_items WHERE repo_id = %s AND number = %s "
-            "AND kind = 'pull' AND state = 'open' AND head_ref = %s FOR NO KEY UPDATE",
-            (scope.repo_id, number, branch_of(scope.packet)),
+    issue = _target_number(scope.packet.get("issue"))
+    pr = _target_number(scope.packet.get("pr"))
+    if number not in (issue, pr):
+        target = conn.execute(
+            "SELECT (kind = 'pull' AND state = 'open' AND head_ref = %s) AS allowed "
+            "FROM forge_items WHERE repo_id = %s AND number = %s FOR NO KEY UPDATE",
+            (branch_of(scope.packet), scope.repo_id, number),
         ).fetchone()
-    ):
-        raise WriteRefused("forge target outside job scope")
+        if target is None:
+            raise NotFound("forge record does not exist")
+        if not target["allowed"]:
+            raise WriteRefused("forge target outside job scope")
     return {"id": issues.comment(forge, token, scope.repo, number, body)["id"]}
 
 

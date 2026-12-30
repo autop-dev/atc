@@ -360,6 +360,7 @@ def test_comment_on_own_task_and_change_request(solo_world, implement_job):
     check_comment(job, change)
     _finish_implement(world, job, change, head)
     pre_review = world.claim("pre_review")
+    check_comment(pre_review, task)
     check_comment(pre_review, change)
     _pre_review(world, pre_review)
     _review(world, world.claim("pr_review"), findings=FINDING)
@@ -389,8 +390,12 @@ def test_other_branch_and_foreign_number_are_refused(solo_world, implement_job):
         other_repo_item = issues.create_issue(
             world.forge, token, CONTROL, title="Control task", body="", labels=[]
         )["number"]
-    for number in (foreign_pull, foreign_task, closed, other_repo_item, 999):
+    for number in (foreign_pull, foreign_task, closed):
         assert _comment(world, job, number).status_code == 403
+    for number in (other_repo_item, 999):
+        missing = _comment(world, job, number)
+        assert missing.status_code == 404
+        assert missing.json() == {"detail": "not found"}
     for number in (foreign_pull, foreign_task, closed):
         assert pulls.issue_comments(world.forge, token, REPO, number) == []
     assert pulls.issue_comments(world.forge, token, CONTROL, other_repo_item) == []
