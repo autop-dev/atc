@@ -3252,3 +3252,18 @@ response.
 
 Checking these fields after the lease commits could leave a runner slot occupied
 and emit start-of-run actions for work the runner never received.
+
+## Issue #112 — Solo setup
+
+### 2026-12-31 — Keep repeat setup safe for existing runners and repositories
+
+Derive the project slug from its display name and the control repository name
+from the Git directory. Read the default branch from symbolic HEAD, including
+an empty repository whose HEAD already names a branch. Reuse a registered
+repository when its name and directory agree. Refuse a conflicting directory
+to avoid redirecting existing jobs.
+
+When setup finds an existing runner name, keep its current enrollment and
+credentials. Issuing another enrollment on a repeat run would invalidate a
+pending token. A repeated setup can update the identity and any explicitly
+supplied review routes while preserving the rest of the project configuration.
