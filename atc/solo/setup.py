@@ -1,8 +1,10 @@
 """Set up a Solo plane from the operator's machine."""
 
 import argparse
+import json
 import re
 import sys
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 
@@ -11,7 +13,7 @@ import psycopg
 from atc import projectconfig
 from atc.api.runner_v1 import ENROLLMENT_PREFIX
 from atc.auth.sessions import new_token, token_hash
-from atc.db import Conflict, Rejected, StateStoreError
+from atc.db import Conflict, NotFound, Rejected, StateStoreError
 from atc.db.migrate import migrate
 from atc.flows import prepare
 from atc.github.client import GitHubError
@@ -19,7 +21,7 @@ from atc.projectconfig import identity
 from atc.projectconfig.schema import RUNNER_RUNTIMES, as_dict
 from atc.services import Services
 from atc.settings import BoundaryViolation, SettingError, Settings
-from atc.solo import bootstrap, gitread, repos
+from atc.solo import bootstrap, gitread, repos, tasks
 from atc.store import WorkspaceStore, coverage
 from atc.store.runners import RunnerStore
 
@@ -153,9 +155,42 @@ def _init(svc, args):
     return None
 
 
+def _task_or_state(svc, args):
+    if args.command == "task":
+        try:
+            with args.body_file.open(encoding="utf-8", newline="") as source:
+                body = source.read(tasks.MAX_BODY_BYTES + 1)
+        except (OSError, UnicodeError):
+            raise Rejected("--body-file must be a readable UTF-8 file") from None
+    workspace, account = bootstrap.WORKSPACE_ID, bootstrap.LOCAL_ACCOUNT_ID
+    with svc.database().transaction() as conn:
+        repo = conn.execute(
+            """
+            SELECT r.id, p.status FROM project_repos pr
+            JOIN projects p ON p.workspace_id = pr.workspace_id AND p.id = pr.project_id
+            JOIN workspace_orgs o ON o.workspace_id = p.workspace_id AND o.account_id = p.account_id
+            JOIN github_repos r ON r.id = pr.repo_id AND r.account_id = p.account_id
+            JOIN forge_repos f ON f.repo_id = r.id
+            WHERE pr.workspace_id = %s AND p.slug = %s AND lower(r.full_name) = lower(%s)
+              AND p.account_id = %s AND o.role = 'admin'
+            FOR KEY SHARE OF pr
+            """,
+            (workspace, args.project, f"local/{args.repo}", account),
+        ).fetchone()
+        if repo is None:
+            raise NotFound("repository does not exist in the project")
+        if args.command == "state":
+            return json.dumps(tasks.state(conn, repo["id"], args.number))
+        if repo["status"] != "active":
+            raise Rejected("the project is paused")
+        issue = tasks.create(conn, repo["id"], svc.settings.solo_user, args.title, body)
+        return issue["number"]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    init = parser.add_subparsers(required=True).add_parser("init", allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init", allow_abbrev=False)
     init.add_argument("--project", type=_project, required=True)
     init.add_argument(
         "--control", type=partial(_repository, control=True), required=True
@@ -166,11 +201,23 @@ def main(argv=None):
     init.add_argument("--runner")
     for flag in ("--pre-review", "--review"):
         init.add_argument(flag, type=_flow, metavar="RUNTIME[:MODEL]")
+    task = commands.add_parser("task", allow_abbrev=False)
+    state = commands.add_parser("state", allow_abbrev=False)
+    for command in (task, state):
+        command.add_argument("--project", required=True, metavar="SLUG")
+        command.add_argument("--repo", required=True, metavar="NAME")
+    task.add_argument("--title", required=True)
+    task.add_argument("--body-file", required=True, type=Path)
+    state.add_argument("--number", required=True, type=int)
     args = parser.parse_args(argv)
     try:
         settings = Settings.from_env()
         if settings.profile != "solo":
-            raise Rejected("init requires ATC_PROFILE=solo")
+            raise Rejected(f"{args.command} requires ATC_PROFILE=solo")
+        if args.command != "init":
+            with closing(Services.build(settings)) as svc:
+                print(_task_or_state(svc, args))
+            return 0
         _validate(args)
         migrate(settings.database_url or "")
         svc = Services.build(settings)
@@ -182,12 +229,16 @@ def main(argv=None):
         finally:
             svc.close()
     except SettingError as exc:
-        init.error(f"invalid settings: {', '.join(exc.names)}")
+        reason = f"invalid settings: {', '.join(exc.names)}"
     except (BoundaryViolation, StateStoreError, bootstrap.SoloDatabaseMismatch) as exc:
-        init.error(str(exc))
+        reason = str(exc)
     except psycopg.Error:
-        init.error("PostgreSQL setup could not complete")
-    return 0
+        reason = "PostgreSQL setup could not complete"
+    else:
+        return 0
+    if args.command == "init":
+        init.error(reason)
+    parser.exit(2, f"{parser.prog}: error: {reason}\n")
 
 
 if __name__ == "__main__":

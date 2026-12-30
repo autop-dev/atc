@@ -1,5 +1,6 @@
 """Exercise Solo setup against temporary git directories and the real stores."""
 
+import json
 import logging
 from pathlib import Path
 
@@ -8,12 +9,17 @@ from fastapi.testclient import TestClient
 
 from atc.auth.sessions import token_hash
 from atc.flows import prepare
+from atc.github import issues
 from atc.github.client import GitHubRefused
 from atc.protocol import PROTOCOL_MAX, PROTOCOL_MIN
 from atc.solo import bootstrap, gitread, setup
 from atc.store import JobStore, WorkspaceStore
 from atc.store.runners import RunnerStore
 from tests.solo_world import CONTROL, GIT_IDENTITY, REPO, _git, solo_app
+from tests.test_solo_pulls import solo as solo
+from tests.test_solo_tasks_api import _review
+from tests.test_solo_tasks_api import api as api
+from tests.test_solo_tasks_api import linked as linked
 
 
 @pytest.fixture
@@ -237,12 +243,31 @@ def test_init_plans_preparation_and_retries_after_identity_repair(
         app.state.services.close()
 
 
-def test_cloud_profile_is_refused(solo_db, args, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "command",
+    [
+        None,
+        [
+            "task",
+            "--project",
+            "solo",
+            "--repo",
+            "product",
+            "--title",
+            "Task",
+            "--body-file",
+            "missing.md",
+        ],
+        ["state", "--project", "solo", "--repo", "product", "--number", "1"],
+    ],
+    ids=["init", "task", "state"],
+)
+def test_cloud_profile_is_refused(solo_db, args, command, monkeypatch, capsys):
     monkeypatch.setenv("ATC_PROFILE", "cloud")
     before = _snapshot(solo_db)
     monkeypatch.setattr(setup, "migrate", lambda _: pytest.fail("unexpected migration"))
     with pytest.raises(SystemExit) as error:
-        setup.main(args)
+        setup.main(command or args)
     assert error.value.code != 0
     assert "ATC_PROFILE=solo" in capsys.readouterr().err
     assert _snapshot(solo_db) == before
@@ -329,3 +354,78 @@ def test_setup_git_head_read_cannot_write(args):
     with pytest.raises(GitHubRefused):
         gitread.run(args[4], "symbolic-ref", "HEAD", "refs/heads/other")
     assert gitread.run(args[4], "symbolic-ref", "HEAD") == b"refs/heads/main\n"
+
+
+def test_task_is_stored_like_the_route_stores_it(solo_db, solo, api, tmp_path, capsys):
+    client, path, payload = api
+    services, project, repo_id, token, *_ = solo
+    body_file = tmp_path / "task.md"
+    body = "Describe the change.\r\n\r\nKeep the café example.\r\n"
+    body_file.write_bytes(body.encode("utf-8"))
+    command = ["task", "--project", project.slug, "--repo", "product"]
+    assert (
+        setup.main(
+            [*command, "--title", payload["title"], "--body-file", str(body_file)]
+        )
+        == 0
+    )
+    assert capsys.readouterr() == ("1\n", "")
+    response = client.post(path, json={**payload, "body": body})
+    assert response.status_code == 201
+    assert response.json()["number"] == 2
+    from_command = issues.issue(services.github, token, REPO, 1)
+    from_route = issues.issue(services.github, token, REPO, 2)
+    for key in ("title", "body", "state", "labels", "user"):
+        assert from_command[key] == from_route[key]
+    assert from_command["body"] == body
+    assert from_command["user"] == {"login": "operator"}
+    assert {label["name"] for label in from_command["labels"]} == {"P0", "autop"}
+    with solo_db.transaction() as conn:
+        opened = conn.execute(
+            "SELECT payload->'issue' AS issue FROM forge_events "
+            "WHERE repo_id = %s AND event = 'issues' AND action = 'opened' ORDER BY id",
+            (repo_id,),
+        ).fetchall()
+    assert opened == [{"issue": from_command}, {"issue": from_route}]
+
+
+def test_state_prints_the_state_document(solo_db, solo, api, linked, capsys):
+    path, change = linked
+    _review(solo, change)
+    command = ["state", "--project", solo[1].slug, "--repo", "product"]
+    assert setup.main([*command, "--number", path.rsplit("/", 1)[-1]]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    response = api[0].get(path)
+    assert response.status_code == 200
+    data = json.loads(output.out)
+    assert data == response.json()
+    assert data["approved_sha"] == solo[-1]
+
+
+@pytest.mark.parametrize(
+    ("command", "repo", "expected"),
+    [
+        ("task", "missing", "repository does not exist in the project"),
+        ("state", "missing", "repository does not exist in the project"),
+        ("state", "product", "task does not exist"),
+    ],
+)
+def test_unknown_repository_or_number_exits_nonzero(
+    solo_db, args, tmp_path, capsys, command, repo, expected
+):
+    assert setup.main(args) == 0
+    args = [command, "--project", "my-project", "--repo", repo]
+    if command == "task":
+        body_file = tmp_path / "task.md"
+        body_file.write_text("Description", encoding="utf-8")
+        args += ["--title", "Task", "--body-file", str(body_file)]
+    else:
+        args += ["--number", "99"]
+    with pytest.raises(SystemExit) as error:
+        setup.main(args)
+    assert error.value.code != 0
+    output = capsys.readouterr()
+    assert output.out == ""
+    (reason,) = output.err.splitlines()
+    assert reason.endswith(f"error: {expected}")
