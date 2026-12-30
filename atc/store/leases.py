@@ -33,6 +33,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from atc.db import Database, NotFound, Rejected, SequenceGap, StaleLease
+from atc.db.errors import StoreUnavailable
 from atc.projectconfig import identity as commit_identity
 from atc.protocol import (
     AUTHORING,
@@ -718,6 +719,7 @@ class LeaseStore(JobStore):
         audit_repo: str | None = None,
         read_repo: str | None = None,
         denied_kinds: frozenset[str] = frozenset(),
+        job_repository_only: bool = False,
     ) -> PublishingScope:
         """The mutation-boundary check behind per-job Coder tokens (D-A).
 
@@ -726,7 +728,8 @@ class LeaseStore(JobStore):
         tenant lost ownership of its org — gets no tokens); the org is still
         linked with role `admin`; the job's repo belongs to the project; and a
         live Coder installation covers it. Anything else refuses before a
-        token exists.
+        token exists. Solo forge reads require a registered local repository
+        and use the job's own repository even for audits.
         """
         ws = self.workspace_id
         with self.db.transaction() as conn:
@@ -734,9 +737,12 @@ class LeaseStore(JobStore):
             if job["kind"] in denied_kinds:
                 raise Rejected("this job cannot request publishing credentials")
             selected_repo: str | None = None
-            if audit_repo is not None and read_repo is not None:
+            if job_repository_only:
+                if audit_repo is not None or read_repo is not None:
+                    raise Rejected("repository selection is not allowed")
+            elif audit_repo is not None and read_repo is not None:
                 raise Rejected("choose one repository selector")
-            if read_repo is not None:
+            elif read_repo is not None:
                 if job["attempt"]["protocol"] < READ_REPOS:
                     raise Rejected(f"read fetch requires protocol {READ_REPOS}")
                 match = next(
@@ -807,6 +813,13 @@ class LeaseStore(JobStore):
                 repo["full_name"].casefold() != selected_repo.casefold()
             ):
                 raise Rejected("read repository binding changed")
+            if (
+                job_repository_only
+                and not conn.execute(
+                    "SELECT 1 FROM forge_repos WHERE repo_id = %s", (job["repo_id"],)
+                ).fetchone()
+            ):
+                raise StoreUnavailable("local forge unavailable")
         return PublishingScope(
             installation_id=installation_id,
             repo_id=int(job["repo_id"]),

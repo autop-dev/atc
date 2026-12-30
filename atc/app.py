@@ -292,9 +292,10 @@ def create_app(
         app.include_router(oauth.router)
         app.include_router(webhooks.router)
     else:
-        from atc.api import v1_solo
+        from atc.api import runner_forge, v1_solo
 
         app.include_router(v1_solo.router)
+        app.include_router(runner_forge.router)
     app.include_router(v1.router)
     app.include_router(v1_admin.router)
     app.include_router(v1_runners.router)

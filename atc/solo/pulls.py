@@ -108,6 +108,26 @@ def pull(forge, client, token, repo, number, *, what=None):
         return _payload(conn, repo_id, repo, number)
 
 
+def pulls_by_head(forge, token, repo, *, branch, state):
+    with forge.db.transaction() as conn:
+        repo_id = _repo(conn, repo)
+        rows = conn.execute(
+            "SELECT number, state, draft, head_ref, head_sha FROM forge_items "
+            "WHERE repo_id = %s AND kind = 'pull' AND head_ref = %s "
+            "AND (%s OR state = 'open') ORDER BY number",
+            (repo_id, branch, state == "all"),
+        ).fetchall()
+        return [
+            {
+                "number": row["number"],
+                "state": row["state"],
+                "draft": row["draft"],
+                "head": {"ref": row["head_ref"], "sha": row["head_sha"]},
+            }
+            for row in rows
+        ]
+
+
 def _open_by_head(forge, repo: str, head: str):
     with forge.db.transaction() as conn:
         repo_id = _repo(conn, repo)
