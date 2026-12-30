@@ -433,6 +433,24 @@ def _opened_events(world):
         ).fetchall()
 
 
+def test_invalid_base_leaves_no_draft_and_allows_retry(solo_world, implement_job):
+    world = solo_world
+    job, _, branch, head = implement_job
+    for base in ("mian", branch, head, "--all"):
+        refused = _open(world, job, base=base, labels=["autop"])
+        assert refused.status_code == 422, refused.text
+    matches = _read(world.runner, job, "pulls_by_head", branch=branch, state="all")
+    assert matches.status_code == 200, matches.text
+    assert matches.json() == {"result": []}
+    assert _opened_events(world) == _write_audits(world) == []
+
+    opened = _open(world, job)
+    assert opened.status_code == 200, opened.text
+    number = opened.json()["result"]["number"]
+    token = world.services.apps["coder"].token
+    assert pulls.changed_files(world.forge, token, REPO, number) == ["greeting.txt"]
+
+
 def test_opened_change_request_emits_the_opened_event(solo_world, implement_job):
     world = solo_world
     job, _, _, _ = implement_job

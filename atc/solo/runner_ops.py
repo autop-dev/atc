@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from atc.db import NotFound, Rejected
 from atc.github import issues, pulls, repo_auth
+from atc.github.client import GitHubError, GitHubRefused
 from atc.redact import redact_text
+from atc.solo import gitops
 from atc.solo.client import ForgeUnsupported, LocalForge
 from atc.solo.pulls import pulls_by_head
 from atc.store.leases import branch_of
@@ -63,6 +65,18 @@ def _open_pull(conn, forge, token, scope, *, base, labels, **details):
     existing = pulls.open_by_head(forge, token, scope.repo, branch)
     if existing is not None:
         raise PullAlreadyOpen(existing["number"])
+    if base == branch:
+        raise Rejected("invalid forge arguments")
+    directory = gitops._directory(forge, scope.repo)
+    try:
+        base_sha = gitops._resolve_commit(directory, base)
+        head_sha = gitops._resolve_commit(directory, branch)
+    except GitHubError as exc:
+        if exc.status == 404 or isinstance(exc, GitHubRefused):
+            raise Rejected("invalid forge arguments") from None
+        raise
+    if base_sha == head_sha:
+        raise Rejected("invalid forge arguments")
     opened = pulls.create_pull(
         forge, token, scope.repo, head=branch, base=base, draft=True, **details
     )
