@@ -1,8 +1,28 @@
-"""Console read model for Solo tasks and their linked changes."""
+"""Create Solo tasks and read their state and linked changes."""
 
 from typing import Any
 
-from atc.db import NotFound
+from atc.db import NotFound, Rejected
+from atc.solo import issues
+
+MAX_TITLE_LENGTH = 256
+MAX_BODY_BYTES = 65_536
+
+
+def create(
+    conn: Any, repo_id: int, actor: str, title: str, body: str
+) -> dict[str, Any]:
+    if len(title) > MAX_TITLE_LENGTH:
+        raise Rejected("invalid task request")
+    try:
+        title.encode("utf-8")
+        if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+            raise Rejected("task body exceeds 65,536 bytes")
+    except UnicodeEncodeError:
+        raise Rejected("invalid UTF-8 task text") from None
+    if "\0" in title or "\0" in body:
+        raise Rejected("task text contains a null character")
+    return issues.create_issue_in(conn, repo_id, actor, title, body, ["autop", "P0"])
 
 
 def approved_sha(conn: Any, repo_id: int, pull: dict[str, Any]) -> str | None:

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from atc.api.deps import Scope, authenticated, workspace_scope
 from atc.db import NotFound, Rejected
-from atc.solo import issues, tasks
+from atc.solo import tasks
 from atc.solo.bootstrap import LOCAL_ACCOUNT_ID
 from atc.store.identity import valid_uuid
 
@@ -37,7 +37,7 @@ router = APIRouter(
 
 class TaskCreate(BaseModel):
     repo_id: int = Field(strict=True)
-    title: str = Field(max_length=256)
+    title: str = Field(max_length=tasks.MAX_TITLE_LENGTH)
     body: str
 
 
@@ -69,28 +69,17 @@ def _project_repo(
 def create_task(
     project_id: str, body: TaskCreate, scope: Scope = Depends(workspace_scope)
 ) -> dict[str, Any]:
-    try:
-        size = len(body.body.encode("utf-8"))
-        body.title.encode("utf-8")
-    except UnicodeEncodeError:
-        raise Rejected("invalid UTF-8 task text") from None
-    if size > 65_536:
-        raise Rejected("task body exceeds 65,536 bytes")
-    if "\0" in body.title or "\0" in body.body:
-        raise Rejected("task text contains a null character")
-
     svc = scope.ctx.svc
     with svc.database().transaction() as conn:
         repo, status = _project_repo(conn, scope, project_id, body.repo_id)
         if status != "active":
             raise Rejected("the project is paused")
-        issue = issues.create_issue_in(
+        issue = tasks.create(
             conn,
             body.repo_id,
             svc.settings.solo_user,
             body.title,
             body.body,
-            ["autop", "P0"],
         )
     return {"repo": repo, "number": issue["number"]}
 
