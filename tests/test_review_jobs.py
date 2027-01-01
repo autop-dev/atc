@@ -470,7 +470,7 @@ def test_packet_shape_and_protocol_unchanged(api, alice):
         "start",
         "files",
     }
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 38)
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 39)
 
 
 def test_verdicts_and_comments_from_other_authors_are_not_trusted(api, alice):
@@ -1005,7 +1005,7 @@ def test_pre_review_packet_keys_unchanged(api):
         "min_protocol",
     }
     assert row["packet"]["min_protocol"] == protocol.PRE_REVIEW_BUILTIN
-    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 38)
+    assert (protocol.PROTOCOL_MIN, protocol.PROTOCOL_MAX) == (16, 39)
 
 
 def test_pre_review_packet_carries_the_final_reviews_skip_files(api):

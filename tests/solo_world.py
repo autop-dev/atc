@@ -17,6 +17,7 @@ from tests.runnerworld import _runner
 
 REPO = "local/product"
 CONTROL = "local/control"
+GIT_IDENTITY = {"name": "Solo Operator", "email": "operator@example.test"}
 SPEC = "### User Story 1 - Greet the operator\n\nReturn a greeting for the operator.\n"
 
 
@@ -73,22 +74,9 @@ class SoloWorld:
         # Bootstrap directly so the test owns the timer schedule. Project creation
         # requires an existing covered control repo before repos.register can attach one.
         bootstrap.ensure(self.services)
-        control_id = 1
-        with self.db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO github_repos (id, account_id, full_name, private, default_branch) "
-                "VALUES (%s, %s, %s, TRUE, 'main')",
-                (control_id, bootstrap.LOCAL_ACCOUNT_ID, CONTROL),
-            )
-            conn.execute(
-                "INSERT INTO installation_repos (installation_id, repo_id) "
-                "SELECT installation_id, %s FROM app_installations WHERE account_id = %s",
-                (control_id, bootstrap.LOCAL_ACCOUNT_ID),
-            )
-            conn.execute(
-                "INSERT INTO forge_repos (repo_id, git_dir) VALUES (%s, %s)",
-                (control_id, str(control_git)),
-            )
+        control_id = repos.register_control(
+            self.services, "control", str(control_git), "main"
+        )
         store = WorkspaceStore(self.db, bootstrap.WORKSPACE_ID)
         self.project = store.create_project(
             name="Greeting",
@@ -99,6 +87,7 @@ class SoloWorld:
             control_repo_id=control_id,
             repo_ids=[control_id],
             config={
+                "git_identity": GIT_IDENTITY,
                 "agents": {
                     "flows": {
                         "pre_review": {"runtime": "codex", "model": "sol"},

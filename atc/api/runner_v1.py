@@ -342,6 +342,8 @@ def register(
         },
         "drain_requested": identity.drain_requested,
     }
+    if settings.profile == "solo":
+        response["profile"] = "solo"
     if credential is not None:
         response["credential"] = credential  # the only time it is ever sent
     return JSONResponse(response, background=background)
@@ -404,16 +406,23 @@ def _packet(
             )
         # The commit identity is read at claim too: the owner may have changed
         # it while the job waited (spec 027). Never logged (FR-020).
-        project = conn.execute(
-            "SELECT config FROM projects WHERE workspace_id = %s AND id = %s",
-            (claim_workspace, job.project_id),
-        ).fetchone()
-    coder = svc.settings.apps["coder"]
-    git_identity = commit_identity.resolve(
-        project["config"] if project else None,
-        slug=coder.slug,
-        bot_user_id=coder.bot_user_id,
-    )
+        if svc.settings.profile == "solo":
+            assert claim.solo_offer is not None
+            if claim.solo_offer.git_dir is not None:
+                assert repo is not None
+                repo["git_dir"] = claim.solo_offer.git_dir
+            git_identity = claim.solo_offer.git_identity
+        else:
+            project = conn.execute(
+                "SELECT config FROM projects WHERE workspace_id = %s AND id = %s",
+                (claim_workspace, job.project_id),
+            ).fetchone()
+            coder = svc.settings.apps["coder"]
+            git_identity = commit_identity.resolve(
+                project["config"] if project else None,
+                slug=coder.slug,
+                bot_user_id=coder.bot_user_id,
+            )
     return {
         "job_id": job.id,
         "attempt_id": claim.attempt_id,
@@ -504,6 +513,7 @@ async def claim(
             on_claim=outcomes.claim_hook,
             kinds=body.kinds,
             peer_runner_ids=peer_ids,
+            solo=svc.settings.profile == "solo",
         )
         claim_workspace = identity.workspace_id
         if result is None:
@@ -527,6 +537,7 @@ async def claim(
                         *(peer.id for peer, _ in shadows if peer.id != shadow.id),
                     ],
                     project_ids=project_ids,
+                    solo=svc.settings.profile == "solo",
                 )
                 if result is not None:
                     claim_workspace = shadow.workspace_id

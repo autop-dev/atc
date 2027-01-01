@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import Any
 
 import psycopg
@@ -61,6 +62,7 @@ class Database:
         self._expected = expected_revision()
         self._versions = frozenset(self._expected)
         self._accepting_work = False
+        self._group: ContextVar[Any] = ContextVar("atc_transaction_group", default=None)
         self._pool = ConnectionPool(
             conninfo=dsn,
             min_size=1,
@@ -95,9 +97,23 @@ class Database:
             yield connection
 
     @contextlib.contextmanager
+    def transaction_group(self) -> Iterator[Any]:
+        """Commit a group of store calls together, with a savepoint per call."""
+        with self.transaction() as connection:
+            marker = self._group.set(connection)
+            try:
+                yield connection
+            finally:
+                self._group.reset(marker)
+
+    @contextlib.contextmanager
     def transaction(self, *, verify_revision: bool = True) -> Iterator[Any]:
         """One transaction; commits on normal exit, rolls back on any raise."""
         try:
+            if (connection := self._group.get()) is not None:
+                with connection.transaction():
+                    yield connection
+                return
             self.open()
             with self._pool.connection() as connection, connection.transaction():
                 if verify_revision:

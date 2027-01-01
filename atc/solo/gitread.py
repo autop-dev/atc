@@ -71,7 +71,8 @@ def _validate_argument(subcommand: str, index: int, value: str) -> None:
 
 def run(git_dir: str, *args: str, cap: int | None = None) -> bytes:
     """Run one allowed git read with isolated configuration and bounded output."""
-    if not args or args[0] not in _SUBCOMMANDS:
+    # A second ref would turn symbolic-ref into a write.
+    if args != ("symbolic-ref", "HEAD") and (not args or args[0] not in _SUBCOMMANDS):
         raise GitHubRefused("local git subcommand")
     if cap is not None and (type(cap) is not int or cap < 0):
         raise GitHubRefused("local git output cap")

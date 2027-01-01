@@ -93,7 +93,9 @@ PROTOCOL_MIN = 16
 # 38 — implement packets carry pre_review_follows when a configured pre-review
 #      reviews the draft: the coder skips its own dedicated code review
 #      (control C101). Not gated: an older runner keeps the full self-review.
-PROTOCOL_MAX = 38
+# 39 — solo registration names the profile and solo claims carry repo.git_dir
+#      and the configured commit identity (control spec 106 US1).
+PROTOCOL_MAX = 39
 
 # The lowest negotiated version at which a runner understands each
 # wire-visible feature. A job that needs one says so in its packet
@@ -170,6 +172,7 @@ RUNNER_TOOLS = 34
 AUTOP_BLOCKERS = 34
 # Below it a runner's implementation hold rejects a release-ready blocker.
 READY_BLOCKER = 35
+SOLO_RUNNER = 39
 PLANE_TAG = f"atc/{__version__}"
 
 

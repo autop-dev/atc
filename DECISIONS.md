@@ -3236,3 +3236,34 @@ notify a human again after they already answered; recording success only
 after the POST, which leaves the lost-response window open. This corrects
 the plan's assumption that explanation deduplication also deduplicates the
 request. No runner, schema, or protocol change is required.
+
+## Issue #109 — Solo runner claims
+
+### 2026-12-30 — Validate the offer before creating the attempt
+
+Check the configured commit identity inside the claim transaction. Jobs bound
+to a repository also require its registered git directory. A new offer missing
+a required field records a failed job with a reason and no attempt. Saving a
+new or changed identity in a Solo project runs the preparation planner to
+replace failed clone jobs for repositories still missing from runner inventory.
+If the configuration is removed before a claim is replayed, return no job and
+keep the original lease fenced because the runner may have received the first
+response.
+
+Checking these fields after the lease commits could leave a runner slot occupied
+and emit start-of-run actions for work the runner never received.
+
+## Issue #112 — Solo setup
+
+### 2026-12-31 — Keep repeat setup safe for existing runners and repositories
+
+Derive the project slug from its display name and the control repository name
+from the Git directory. Read the default branch from symbolic HEAD, including
+an empty repository whose HEAD already names a branch. Reuse a registered
+repository when its name and directory agree. Refuse a conflicting directory
+to avoid redirecting existing jobs.
+
+When setup finds an existing runner name, keep its current enrollment and
+credentials. Issuing another enrollment on a repeat run would invalidate a
+pending token. A repeated setup can update the identity and any explicitly
+supplied review routes while preserving the rest of the project configuration.

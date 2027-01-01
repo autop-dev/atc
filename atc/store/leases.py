@@ -33,16 +33,19 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from atc.db import Database, NotFound, Rejected, SequenceGap, StaleLease
+from atc.db.errors import StoreUnavailable
+from atc.projectconfig import identity as commit_identity
 from atc.protocol import (
     AUTHORING,
     FALLBACK_CLAIM,
     PROJECT_AUDIT,
     READ_REPOS,
     SETUP_TURN,
+    SOLO_RUNNER,
 )
 from atc.store import circuits, intake, service_info
 from atc.store.jobs import JobStore, _as_utc, _job
-from atc.store.records import Claim, JobRecord
+from atc.store.records import Claim, JobRecord, SoloOffer
 
 RUNNER_EVENT_KINDS = frozenset({"progress", "log", "detail", "summary", "audit"})
 _ATTEMPT_TERMINAL = {"succeeded", "failed", "abandoned", "lost", "cancelled"}
@@ -70,7 +73,9 @@ class PublishingScope:
     repo_id: int
     repo: str
     project_id: str
-    kind: str = ""
+    kind: str
+    packet: Mapping[str, Any] = dataclasses.field(repr=False)
+    mutating: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -144,6 +149,7 @@ class LeaseStore(JobStore):
         kinds: Sequence[str] | None = None,
         peer_runner_ids: Sequence[str] = (),
         project_ids: Sequence[str] | None = None,
+        solo: bool = False,
     ) -> tuple[Claim, JobRecord] | None:
         ws = self.workspace_id
         # The interactive slot: a claim may name either or both interactive
@@ -155,6 +161,8 @@ class LeaseStore(JobStore):
             or not set(filter_).issubset(INTERACTIVE_KINDS)
         ):
             raise ValueError(f"unsupported claim kinds {filter_!r}")
+        if solo and protocol < SOLO_RUNNER:
+            return None
         with self.db.transaction() as conn:
             # Every source/shadow claim serializes on the source identity. The
             # caller's peer list can be stale across a long poll, so resolve
@@ -257,9 +265,15 @@ class LeaseStore(JobStore):
                     if replay is False:
                         return None
                     replay_claim, replay_job = replay
+                    try:
+                        offer = self._solo_offer(conn, replay_job) if solo else None
+                    except Rejected:
+                        return None  # An earlier response may already own this lease.
                     return (
                         dataclasses.replace(
-                            replay_claim, runner_runtimes=tuple(runtimes)
+                            replay_claim,
+                            runner_runtimes=tuple(runtimes),
+                            solo_offer=offer,
                         ),
                         replay_job,
                     )
@@ -368,6 +382,7 @@ class LeaseStore(JobStore):
                                AND r.revoked_at IS NULL
                                AND r.registered_at IS NOT NULL
                                AND NOT r.drain_requested
+                               AND (NOT %s OR r.protocol >= %s)
                                AND r.last_seen_at > CURRENT_TIMESTAMP
                                    - make_interval(secs => %s)
                                AND (j.repo_id IS NULL OR
@@ -509,6 +524,8 @@ class LeaseStore(JobStore):
                     protocol,
                     FALLBACK_CLAIM,
                     list(runtimes),
+                    solo,
+                    SOLO_RUNNER,
                     online_window,
                     list(REQUIREMENT_EXEMPT_KINDS),
                     FALLBACK_CLAIM,
@@ -529,6 +546,16 @@ class LeaseStore(JobStore):
                 return None
             if not self._branch_free(conn, job):
                 return None
+            try:
+                offer = self._solo_offer(conn, _job(job)) if solo else None
+            except Rejected as exc:
+                conn.execute(
+                    "UPDATE jobs SET state = 'failed', note = %s, "
+                    "updated_at = CURRENT_TIMESTAMP, finished_at = CURRENT_TIMESTAMP "
+                    "WHERE workspace_id = %s AND id = %s",
+                    (str(exc), ws, job["id"]),
+                )
+                return None
             claim = self._insert_claim(
                 conn,
                 str(job["id"]),
@@ -547,7 +574,9 @@ class LeaseStore(JobStore):
                 "WHERE workspace_id = %s AND job_id = %s",
                 (source_workspace_id, source_runner_id, ws, job["id"]),
             )
-            claim = dataclasses.replace(claim, runner_runtimes=tuple(runtimes))
+            claim = dataclasses.replace(
+                claim, runner_runtimes=tuple(runtimes), solo_offer=offer
+            )
             if on_claim is not None:
                 # Counters the core bumped "before the run" and the start-of-run
                 # projections commit with the claim (D7).
@@ -563,6 +592,22 @@ class LeaseStore(JobStore):
                 (ws, job["id"]),
             ).fetchone()
             return claim, _job(job)
+
+    def _solo_offer(self, conn: Any, job: JobRecord) -> SoloOffer:
+        row = conn.execute(
+            "SELECT p.config->'git_identity' AS identity, f.git_dir FROM projects p "
+            "LEFT JOIN forge_repos f ON f.repo_id = %s AND (f.repo_id = p.control_repo_id "
+            "OR EXISTS (SELECT 1 FROM project_repos pr WHERE pr.workspace_id = p.workspace_id "
+            "AND pr.project_id = p.id AND pr.repo_id = f.repo_id)) "
+            "WHERE p.workspace_id = %s AND p.id = %s",
+            (job.repo_id, self.workspace_id, job.project_id),
+        ).fetchone()
+        identity = commit_identity.validate("", row["identity"] if row else None, [])
+        if identity is None:
+            raise Rejected("solo: commit identity is not configured")
+        if job.repo_id is not None and not row["git_dir"]:
+            raise Rejected("solo: repository unavailable")
+        return SoloOffer(row["git_dir"], identity)
 
     def _branch_free(self, conn: Any, job: Mapping[str, Any]) -> bool:
         """Close the claim query's branch race (C43). Two runners can each
@@ -676,6 +721,7 @@ class LeaseStore(JobStore):
         audit_repo: str | None = None,
         read_repo: str | None = None,
         denied_kinds: frozenset[str] = frozenset(),
+        job_repository_only: bool = False,
     ) -> PublishingScope:
         """The mutation-boundary check behind per-job Coder tokens (D-A).
 
@@ -684,7 +730,8 @@ class LeaseStore(JobStore):
         tenant lost ownership of its org — gets no tokens); the org is still
         linked with role `admin`; the job's repo belongs to the project; and a
         live Coder installation covers it. Anything else refuses before a
-        token exists.
+        token exists. Solo forge operations require a registered local repository
+        and use the job's own repository even for audits.
         """
         ws = self.workspace_id
         with self.db.transaction() as conn:
@@ -692,9 +739,12 @@ class LeaseStore(JobStore):
             if job["kind"] in denied_kinds:
                 raise Rejected("this job cannot request publishing credentials")
             selected_repo: str | None = None
-            if audit_repo is not None and read_repo is not None:
+            if job_repository_only:
+                if audit_repo is not None or read_repo is not None:
+                    raise Rejected("repository selection is not allowed")
+            elif audit_repo is not None and read_repo is not None:
                 raise Rejected("choose one repository selector")
-            if read_repo is not None:
+            elif read_repo is not None:
                 if job["attempt"]["protocol"] < READ_REPOS:
                     raise Rejected(f"read fetch requires protocol {READ_REPOS}")
                 match = next(
@@ -765,12 +815,21 @@ class LeaseStore(JobStore):
                 repo["full_name"].casefold() != selected_repo.casefold()
             ):
                 raise Rejected("read repository binding changed")
+            if (
+                job_repository_only
+                and not conn.execute(
+                    "SELECT 1 FROM forge_repos WHERE repo_id = %s", (job["repo_id"],)
+                ).fetchone()
+            ):
+                raise StoreUnavailable("local forge unavailable")
         return PublishingScope(
             installation_id=installation_id,
             repo_id=int(job["repo_id"]),
             repo=repo["full_name"],
             project_id=str(job["project_id"]),
             kind=str(job["kind"]),
+            packet=job["packet"],
+            mutating=job["mutating"],
         )
 
     # ── heartbeat ────────────────────────────────────────────────────────────
