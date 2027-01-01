@@ -73,7 +73,9 @@ class PublishingScope:
     repo_id: int
     repo: str
     project_id: str
-    kind: str = ""
+    kind: str
+    packet: Mapping[str, Any] = dataclasses.field(repr=False)
+    mutating: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -728,7 +730,7 @@ class LeaseStore(JobStore):
         tenant lost ownership of its org — gets no tokens); the org is still
         linked with role `admin`; the job's repo belongs to the project; and a
         live Coder installation covers it. Anything else refuses before a
-        token exists. Solo forge reads require a registered local repository
+        token exists. Solo forge operations require a registered local repository
         and use the job's own repository even for audits.
         """
         ws = self.workspace_id
@@ -826,6 +828,8 @@ class LeaseStore(JobStore):
             repo=repo["full_name"],
             project_id=str(job["project_id"]),
             kind=str(job["kind"]),
+            packet=job["packet"],
+            mutating=job["mutating"],
         )
 
     # ── heartbeat ────────────────────────────────────────────────────────────
